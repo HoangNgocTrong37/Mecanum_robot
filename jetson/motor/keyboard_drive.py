@@ -20,9 +20,10 @@ FORWARD_REQUEST = 0.492  # PWM 100
 LATERAL_REQUEST = 0.689  # PWM 140
 ROTATION_REQUEST = 1.717  # PWM 80
 PWM_LIMIT = 140
-# Positive lateral requests in the current bridge move this chassis right.
-MANUAL_LATERAL_SIGN = -1
-MANUAL_ROTATION_SIGN = -1
+# ESP32 firmware v2 fixes the left/right wiring swap, so no sign flip is needed.
+# Use -1 for both only with the old v1 firmware.
+MANUAL_LATERAL_SIGN = 1
+MANUAL_ROTATION_SIGN = 1
 
 KEYS = {
     ord('w'): (FORWARD_REQUEST, 0.0, 0.0),
