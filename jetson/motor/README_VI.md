@@ -11,12 +11,20 @@ Chọn ESP32 Dev Module, Arduino-ESP32 core 3.x rồi chọn đúng cổng và U
 Code cố ý chặn core khác 3.x vì API LEDC có khác biệt theo phiên bản.
 Kê cả bốn bánh trước khi thử. Khởi động không tự chạy.
 
-| Bánh | Driver/kênh | IN1 | IN2 | PWM |
-|---|---|---|---|---|
-| FL | 1/A | GPIO18 | GPIO19 | GPIO25 |
-| FR | 1/B | GPIO21 | GPIO22 | GPIO26 |
-| RL | 2/A | GPIO16 | GPIO17 | GPIO23 |
-| RR | 2/B | GPIO13 | GPIO14 | GPIO27 |
+Bảng chân theo VỊ TRÍ THỰC của bánh (firmware bản 2). Bản 1 đấu tráo hai bên
+trái và phải: kênh cũ "FL" thực ra là bánh trước-phải, "RL" là bánh sau-phải.
+
+| Bánh | IN1 | IN2 | PWM | Kênh bản 1 | Tốc độ đo ở PWM 80, không tải | GAIN |
+|---|---|---|---|---|---|---|
+| FL | GPIO21 | GPIO22 | GPIO26 | FR | 89,6 vòng/phút | 1,000 |
+| FR | GPIO18 | GPIO19 | GPIO25 | FL | 96,0 vòng/phút | 0,933 |
+| RL | GPIO13 | GPIO14 | GPIO27 | RR | 93,3 vòng/phút | 0,960 |
+| RR | GPIO16 | GPIO17 | GPIO23 | RL | 91,0 vòng/phút | 0,985 |
+
+GAIN = tốc độ bánh chậm nhất / tốc độ bánh đó, đo bằng video ngày 02/12/2026.
+Firmware bản 2 còn có watchdog phần cứng 500 ms và ramp đồng bộ 500 PWM/s
+(0 → 160 mất 0,32 s). Giao thức giữ nguyên MECANUM_PWM_V1. Kiểm thử trên máy
+tính: xem esp32/test_host/README.md.
 
 Cả hai STBY → GPIO4. GPIO12 không dùng. VCC driver → 3V3, VM → 12V,
 GND chung. Không cấp 12V vào ESP32/VCC. Không cấp pin 4S trực tiếp vào VM.
