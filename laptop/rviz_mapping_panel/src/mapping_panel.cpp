@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QProcess>
 #include <QPushButton>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <pluginlib/class_list_macros.hpp>
@@ -22,12 +23,57 @@ public:
     drive_ = new QPushButton(tr("Bật tay cầm"), this);
     save_ = new QPushButton(tr("Lưu bản đồ"), this);
     finish_ = new QPushButton(tr("Kết thúc phiên quét"), this);
+    run_ = new QPushButton(tr("Bắt đầu chạy tuyến"), this);
+    halt_ = new QPushButton(tr("Dừng xe"), this);
     state_ = new QLabel(tr("Chưa mở phiên quét."), this);
     state_->setWordWrap(true);
-    for (auto button : {start_, drive_, save_, finish_}) {
+    for (auto button : {start_, drive_, save_, finish_, run_, halt_}) {
       layout->addWidget(button);
     }
     layout->addWidget(state_);
+    heartbeat_.setInterval(100);
+    connect(&heartbeat_, &QTimer::timeout, this, [this]() {
+      if (route_.state() == QProcess::Running) {
+        route_.write("RUN\n");
+      }
+    });
+    connect(run_, &QPushButton::clicked, this, [this]() {
+      route_log_.clear();
+      route_stopping_ = false;
+      route_.start("python3",
+        {qEnvironmentVariable("MECANUM_LAPTOP_DIR") + "/rviz_navigation.py"});
+      heartbeat_.start();
+      set_status(tr("Đang chạy tuyến đã chọn. Bấm Dừng xe để kết thúc."));
+    });
+    connect(halt_, &QPushButton::clicked, this, [this]() { stop_route(); });
+    connect(&route_, &QProcess::stateChanged, this, [this]() { update_buttons(); });
+    connect(&route_, &QProcess::readyReadStandardOutput, this, [this]() {
+      route_log_ = (route_log_ + route_.readAllStandardOutput()).right(4000);
+      state_->setToolTip(QString::fromUtf8(route_log_));
+    });
+    connect(&route_, &QProcess::readyReadStandardError, this, [this]() {
+      route_log_ = (route_log_ + route_.readAllStandardError()).right(4000);
+      state_->setToolTip(QString::fromUtf8(route_log_));
+    });
+    connect(&route_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+      if (error == QProcess::FailedToStart) {
+        heartbeat_.stop();
+        set_status(route_.errorString());
+      }
+    });
+    connect(&route_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+      [this](int code, QProcess::ExitStatus status) {
+        heartbeat_.stop();
+        route_log_ += route_.readAllStandardOutput();
+        if (route_stopping_) {
+          set_status(tr("Đã dừng lượt chạy."));
+        } else if (code == 0 && status == QProcess::NormalExit) {
+          set_status(tr("Lượt chạy đã kết thúc. Chọn đích mới để tiếp tục."));
+        } else {
+          set_status(tr("Lượt chạy đã dừng. %1").arg(QString::fromUtf8(route_log_).trimmed()));
+        }
+        update_buttons();
+      });
     connect(start_, &QPushButton::clicked, this, [this]() {
       const auto root = qEnvironmentVariable("MECANUM_LAPTOP_DIR");
       if (root.isEmpty()) {
@@ -112,6 +158,11 @@ public:
 
   ~Panel() override
   {
+    stop_route();
+    if (!route_.waitForFinished(2500) && route_.state() != QProcess::NotRunning) {
+      route_.terminate();
+      route_.waitForFinished(1500);
+    }
     stop_drive();
     mapping_.closeWriteChannel();
     if (!gamepad_.waitForFinished(1200) && gamepad_.state() != QProcess::NotRunning) {
@@ -125,6 +176,16 @@ public:
   }
 
 private:
+  void stop_route()
+  {
+    route_stopping_ = true;
+    heartbeat_.stop();
+    route_.closeWriteChannel();
+    if (route_.state() != QProcess::NotRunning) {
+      set_status(tr("Đang dừng xe."));
+    }
+  }
+
   void stop_drive()
   {
     if (gamepad_.processId() > 0) {
@@ -168,17 +229,22 @@ private:
   {
     const bool active = mapping_.state() != QProcess::NotRunning;
     const bool driving = gamepad_.state() != QProcess::NotRunning;
-    start_->setEnabled(!active && !driving);
+    const bool running = route_.state() != QProcess::NotRunning;
+    start_->setEnabled(!active && !driving && !running);
     drive_->setEnabled(active && ready_ && !saving_ && !stopping_);
     drive_->setText(driving ? tr("Tắt tay cầm") : tr("Bật tay cầm"));
     save_->setEnabled(active && ready_ && !driving && !saving_ && !stopping_);
     finish_->setEnabled(active && !saving_ && !stopping_);
+    run_->setEnabled(!active && !driving && !running);
+    halt_->setEnabled(running);
   }
 
-  QProcess mapping_, gamepad_;
-  QPushButton *start_, *drive_, *save_, *finish_;
+  QProcess mapping_, gamepad_, route_;
+  QTimer heartbeat_;
+  QPushButton *start_, *drive_, *save_, *finish_, *run_, *halt_;
   QLabel *state_;
-  QByteArray log_, input_;
+  QByteArray log_, input_, route_log_;
+  bool route_stopping_ = false;
   bool ready_ = false, saving_ = false, stopping_ = false, navigation_ = false;
 };
 }  // namespace mecanum_mapping

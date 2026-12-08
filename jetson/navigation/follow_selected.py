@@ -55,6 +55,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--validate-route', action='store_true')
+    parser.add_argument('--rviz-control', action='store_true')
     args = parser.parse_args()
     try:
         points = json.loads(Path('/results/selected_follow_path.json').read_text())
@@ -102,7 +103,8 @@ def main():
             raise RuntimeError('Navigator Nav2 chưa sẵn sàng.')
         deadline = time.monotonic() + 60
         if not args.check:
-            print('Chờ L1 tối đa 60 giây. Thả L1 để dừng và kết thúc lượt.', flush=True)
+            print('Chờ tín hiệu Bắt đầu từ RViz.' if args.rviz_control else
+                  'Chờ L1 tối đa 60 giây. Thả L1 để dừng và kết thúc lượt.', flush=True)
         while not (buffer.can_transform('map', 'base_link', Time()) and (args.check or held())):
             if time.monotonic() >= deadline:
                 raise RuntimeError('Chưa nhận được vị trí xe hoặc L1.')
@@ -131,7 +133,7 @@ def main():
                 print(f'PASS NavigateToPose output vx={velocity.linear.x:.3f}, wz={velocity.angular.z:.3f}', flush=True)
                 return 0
             if not args.check and not held():
-                raise RuntimeError('Đã thả L1 hoặc mất liên lạc với tay cầm.')
+                raise RuntimeError('Đã dừng hoặc mất tín hiệu điều khiển.')
             if finish.done():
                 if finish.result().status != GoalStatus.STATUS_SUCCEEDED:
                     outcome = 'nav2_failed'

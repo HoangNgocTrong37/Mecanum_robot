@@ -96,6 +96,8 @@ Sau khi chọn đích trong RViz, đợi terminal mở RViz in **Đã lập và 
 bash laptop/run_selected_follow.sh
 ```
 
+Để điều khiển lượt chạy bằng nút trên RViz, mở `bash laptop/view_map.sh --mapping-panel`. Chọn vị trí và hướng bằng **2D Goal Pose**, đợi tuyến hiện ra rồi bấm **Bắt đầu chạy tuyến** trong bảng **Quét bản đồ**. Bấm **Dừng xe** để kết thúc lượt. Lượt chạy kết thúc khi tới đích hoặc mất tín hiệu từ bảng RViz. Mỗi lượt mới cần bấm Bắt đầu. Nút này dùng chế độ Nav2 lập lại đường tới đích.
+
 Lệnh kiểm tra tuyến trước khi mở cổng ESP32. Xe có thể chạy tuyến do Nav2 lập trong vùng bản đồ khả dụng. Để cần analog ở giữa. Giữ L1 để cho phép chạy tới vị trí và hướng đã chọn, thả L1 để dừng. Trong khi chạy, Nav2 lập lại đường mỗi giây theo costmap và cập nhật đường trên RViz. Nếu lập đường hoặc điều khiển thất bại, Nav2 dừng và thử lại tối đa hai lần. Nếu vật cản chặn hết các lối đi, lượt chạy kết thúc.
 
 Mỗi lượt đã nhận đích lưu CSV trong `~/lidar_test/nav2_trials/` trên Jetson. File ghi tư thế lúc bắt đầu, lúc lượt kết thúc và sau khi đã gửi lệnh dừng 2 giây. Cột `outcome` cho biết lượt tới đích, bị hủy hay Nav2 báo lỗi.
