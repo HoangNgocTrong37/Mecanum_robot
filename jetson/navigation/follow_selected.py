@@ -15,14 +15,31 @@ from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformListener
 
 
+def load_path_points(path_file):
+    rows = json.loads(path_file.read_text())
+    if not isinstance(rows, list) or not 2 <= len(rows) <= 200:
+        raise ValueError('Đường cần có từ 2 đến 200 điểm.')
+    points = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) not in (2, 3):
+            raise ValueError('Mỗi điểm cần có x, y và tùy chọn yaw (rad).')
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in row):
+            raise ValueError('Tọa độ hoặc hướng không hợp lệ.')
+        # Keep compatibility with previously saved [x, y] paths.
+        points.append((row[0], row[1], row[2] if len(row) == 3 else 0.0))
+    if not 0.15 <= sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:])) <= 1.1:
+        raise ValueError('Lượt thử giới hạn đường từ 0,15 đến 1,10 m.')
+    return points
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    points = json.loads(Path('/results/selected_follow_path.json').read_text())
-    length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-    if not 2 <= len(points) <= 200 or not 0.15 <= length <= 1.1:
-        raise SystemExit('Lượt thử giới hạn đường từ 0,15 đến 1,10 m.')
+    try:
+        points = load_path_points(Path('/results/selected_follow_path.json'))
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error)) from error
     rclpy.init()
     node = rclpy.create_node('follow_selected_trial')
     buffer = Buffer()
@@ -65,12 +82,13 @@ def main():
         goal.goal_checker_id = 'goal_checker'
         goal.path.header.frame_id = 'map'
         goal.path.header.stamp = node.get_clock().now().to_msg()
-        for x, y in points:
+        for x, y, yaw in points:
             pose = PoseStamped()
             pose.header = goal.path.header
             pose.pose.position.x = x
             pose.pose.position.y = y
-            pose.pose.orientation.w = 1.0
+            pose.pose.orientation.z = math.sin(yaw / 2)
+            pose.pose.orientation.w = math.cos(yaw / 2)
             goal.path.poses.append(pose)
         response = planner.send_goal_async(goal)
         rclpy.spin_until_future_complete(node, response, timeout_sec=3.0)

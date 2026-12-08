@@ -73,7 +73,7 @@ Dừng SLAM, đặt `yaml_filename` trong `~/lidar_test/nav2_plan.yaml` thành `
 
 ### 3. Laptop và chạy tuyến
 
-Clone cả repo trên laptop đã có ROS 2 Jazzy và RViz, rồi chạy các lệnh dưới đây từ thư mục gốc của repo. Relay gửi `jetson/navigation/stream_map.py` qua SSH để chạy trong container trên Jetson. Dùng **Publish Point** trong RViz để chọn đích.
+Clone cả repo trên laptop đã có ROS 2 Jazzy và RViz, rồi chạy các lệnh dưới đây từ thư mục gốc của repo. Relay gửi `jetson/navigation/stream_map.py` qua SSH để chạy trong container trên Jetson. Trong RViz (Fixed Frame: `map`), chọn **2D Goal Pose**. Nhấn tại vị trí đích, kéo mũi tên theo hướng đầu xe cần quay tới, rồi thả chuột. Thao tác này chỉ lập và hiển thị đường.
 
 ```bash
 export JETSON_SSH_HOST=ten_dang_nhap@dia_chi_jetson
@@ -101,6 +101,7 @@ route_dir=$(mktemp -d)
 ros2 topic echo /plan nav_msgs/msg/Path --qos-durability transient_local --once --timeout 5 > "$route_dir/path.yaml"
 python3 - "$route_dir" <<'PY'
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -108,15 +109,19 @@ import yaml
 
 directory = Path(sys.argv[1])
 path = next(yaml.safe_load_all((directory / 'path.yaml').read_text()))
-points = [entry['pose']['position'] for entry in path['poses']]
-if len(points) < 2:
+if not path or path.get('header', {}).get('frame_id') != 'map' or len(path['poses']) < 2:
     raise SystemExit('Chưa có tuyến hợp lệ trong RViz.')
-(directory / 'selected_follow_path.json').write_text(
-    json.dumps([[p['x'], p['y']] for p in points])
-)
+points = []
+for entry in path['poses']:
+    p = entry['pose']['position']
+    q = entry['pose']['orientation']
+    yaw = math.atan2(2 * (q['w']*q['z'] + q['x']*q['y']),
+                     1 - 2 * (q['y']**2 + q['z']**2))
+    points.append([p['x'], p['y'], yaw])
+(directory / 'selected_follow_path.json').write_text(json.dumps(points))
 PY
 test -s "$route_dir/selected_follow_path.json" &&
   scp -i "$JETSON_SSH_KEY" "$route_dir/selected_follow_path.json" "$JETSON_SSH_HOST:lidar_test/"
 ```
 
-Chạy `bash laptop/run_selected_follow.sh` từ repo trên laptop. Để hai cần analog ở giữa, giữ L1 để bám tuyến và thả L1 để dừng. Tuyến này dùng hướng đích 0°. Bản đồ phòng và tuyến là dữ liệu tạo riêng cho từng xe và môi trường.
+Chạy `bash laptop/run_selected_follow.sh` từ repo trên laptop. Để hai cần analog ở giữa, giữ L1 để bám tuyến và thả L1 để dừng. Xe bám tuyến và quay tới hướng mũi tên ở đích; dung sai hướng cấu hình là 0,25 rad (khoảng 14°). Bản đồ phòng và tuyến là dữ liệu tạo riêng cho từng xe và môi trường.

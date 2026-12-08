@@ -69,10 +69,9 @@ Visualization Manager:
     - Class: rviz_default_plugins/Interact
       Hide Inactive Objects: true
     - Class: rviz_default_plugins/MoveCamera
-    - Class: rviz_default_plugins/PublishPoint
+    - Class: rviz_default_plugins/SetGoal
       Topic:
-        Value: /clicked_point
-      Single click: true
+        Value: /goal_pose
   Transformation:
     Current:
       Class: rviz_default_plugins/TF

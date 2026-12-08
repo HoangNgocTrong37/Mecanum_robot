@@ -26,6 +26,7 @@ planner_server:
       tolerance: 0.10
       use_astar: true
       allow_unknown: false
+      use_final_approach_orientation: false
 
 global_costmap:
   global_costmap:

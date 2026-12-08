@@ -1,5 +1,6 @@
 """Relay the Jetson map and pose to a local RViz ROS domain."""
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -7,7 +8,7 @@ import signal
 import subprocess
 
 import rclpy
-from geometry_msgs.msg import PointStamped, PoseStamped, TransformStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -51,14 +52,21 @@ def main():
     ]
     stream = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
-    def clicked(point):
-        if point.header.frame_id != 'map':
-            print('Chọn Fixed Frame là map trước khi bấm điểm.', flush=True)
+    def selected(msg):
+        if msg.header.frame_id != 'map':
+            print('Chọn Fixed Frame là map trước khi đặt đích.', flush=True)
             return
-        stream.stdin.write(json.dumps({'goal': [point.point.x, point.point.y]}) + '\n')
+        p, q = msg.pose.position, msg.pose.orientation
+        norm = math.hypot(q.x, q.y, q.z, q.w)
+        if not all(math.isfinite(v) for v in (p.x, p.y, norm)) or norm < 1e-9:
+            print('Vị trí hoặc hướng đích không hợp lệ.', flush=True)
+            return
+        x, y, z, w = (v / norm for v in (q.x, q.y, q.z, q.w))
+        yaw = math.atan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z))
+        stream.stdin.write(json.dumps({'goal': [p.x, p.y, yaw]}) + '\n')
         stream.stdin.flush()
 
-    click_subscription = node.create_subscription(PointStamped, '/clicked_point', clicked, 1)
+    goal_subscription = node.create_subscription(PoseStamped, '/goal_pose', selected, 1)
     first_map = True
     try:
         for line in stream.stdout:
@@ -85,11 +93,11 @@ def main():
                 msg = NavPath()
                 msg.header.frame_id = 'map'
                 msg.header.stamp = stamp
-                for coordinates in data['plan']:
+                for item in data['plan']:
                     point = PoseStamped()
                     point.header = msg.header
-                    set_xyz(point.pose.position, coordinates)
-                    point.pose.orientation.w = 1.0
+                    set_xyz(point.pose.position, item['position'])
+                    set_rotation(point.pose.orientation, item['rotation'])
                     msg.poses.append(point)
                 plan_publisher.publish(msg)
             elif 'position' in data:

@@ -7,7 +7,7 @@ import sys
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from nav_msgs.msg import OccupancyGrid, Path
+from nav_msgs.msg import OccupancyGrid
 from nav2_msgs.action import ComputePathToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -34,7 +34,9 @@ def send_map(msg, topic='/map'):
 
 
 def send_plan(msg):
-    print(json.dumps({'plan': [xyz(point.pose.position) for point in msg.poses]}), flush=True)
+    positions = [{'position': xyz(point.pose.position), 'rotation': quaternion(point.pose.orientation)}
+                 for point in msg.poses]
+    print(json.dumps({'plan': positions}), flush=True)
 
 
 rclpy.init()
@@ -46,7 +48,6 @@ map_sub = node.create_subscription(
     OccupancyGrid, '/map', send_map,
     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
 )
-plan_sub = node.create_subscription(Path, '/plan', send_plan, 10)
 costmap_sub = node.create_subscription(
     OccupancyGrid, '/global_costmap/costmap',
     lambda msg: send_map(msg, '/global_costmap/costmap'),
@@ -67,7 +68,8 @@ def plan_completed(future):
     global request_pending
     request_pending = False
     result = future.result()
-    if result.status == GoalStatus.STATUS_SUCCEEDED:
+    if result.status == GoalStatus.STATUS_SUCCEEDED and result.result.path.poses:
+        send_plan(result.result.path)
         print(json.dumps({'status': f'Đã lập đường: {len(result.result.path.poses)} điểm.'}),
               flush=True)
     else:
@@ -84,9 +86,9 @@ def goal_received(future):
         report_plan_error('Nav2 từ chối điểm đã chọn.')
 
 
-def request_plan(x, y):
+def request_plan(x, y, yaw):
     global request_pending
-    if not all(math.isfinite(value) for value in (x, y)):
+    if not all(math.isfinite(value) for value in (x, y, yaw)):
         return
     if request_pending:
         print(json.dumps({'status': 'Đang lập đường. Hãy đợi rồi chọn lại.'}), flush=True)
@@ -99,9 +101,11 @@ def request_plan(x, y):
     request.goal.header.stamp = node.get_clock().now().to_msg()
     request.goal.pose.position.x = x
     request.goal.pose.position.y = y
-    request.goal.pose.orientation.w = 1.0
+    request.goal.pose.orientation.z = math.sin(yaw / 2)
+    request.goal.pose.orientation.w = math.cos(yaw / 2)
     request.planner_id = 'GridBased'
     request_pending = True
+    print(json.dumps({'plan': []}), flush=True)
     planner.send_goal_async(request).add_done_callback(goal_received)
 
 
@@ -118,10 +122,10 @@ def handle_input():
         incoming[:] = rest
         try:
             command = json.loads(line)
-            x, y = command['goal']
-            request_plan(float(x), float(y))
+            x, y, yaw = command['goal']
+            request_plan(float(x), float(y), float(yaw))
         except (KeyError, TypeError, ValueError):
-            print(json.dumps({'status': 'Tọa độ điểm không hợp lệ.'}), flush=True)
+            print(json.dumps({'status': 'Vị trí hoặc hướng đích không hợp lệ.'}), flush=True)
     if len(incoming) > 4096:
         incoming.clear()
     return True
