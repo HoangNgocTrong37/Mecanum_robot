@@ -71,6 +71,39 @@ docker exec -e FASTRTPS_DEFAULT_PROFILES_FILE=/results/fastdds_udp.xml lidar-ros
 
 Dừng SLAM, đặt `yaml_filename` trong `~/lidar_test/nav2_plan.yaml` thành `/results/map.yaml` và chỉnh `initial_pose` theo vị trí đặt xe trên bản đồ. Mở `bash ~/lidar_test/run_nav2_plan.sh` với biến `LIDAR_DEVICE` đã đặt. Để định vị bằng SLAM Toolbox, đặt `map_file_name: /results/map` và `map_start_pose` trong `slam_localization_mecanum.yaml`, rồi chạy `bash ~/lidar_test/run_localization.sh` thay cho `run_nav2_plan.sh`.
 
+### 2.1. Lập bản đồ bằng bảng điều khiển RViz
+
+Bảng **Quét bản đồ** chạy trong RViz Jazzy trên laptop. Jetson vẫn chạy
+SLAM Toolbox Humble. Cần thiết lập Jetson như mục 1–2 và giữ container
+`lidar-ros` đang chạy ở trạng thái rảnh. Dừng các phiên SLAM, RF2O hoặc Nav2
+mở bằng terminal trước khi tạo bản đồ từ panel.
+
+Build plugin một lần trên laptop, từ gốc repo (cần Qt5 development, ROS 2
+Jazzy có RViz và colcon):
+
+```bash
+source /opt/ros/jazzy/setup.bash
+panel_dir="$HOME/.local/share/mecanum_mapping_panel"
+colcon --log-base "$panel_dir/log" build --base-paths laptop/rviz_mapping_panel \
+  --build-base "$panel_dir/build" --install-base "$panel_dir/install"
+bash laptop/view_map.sh --mapping-panel
+```
+
+1. Bấm **Tạo bản đồ mới**, chờ trạng thái báo nhận bản đồ.
+2. Bấm **Bật tay cầm**. Nhả L1 một lần khi hai cần ở giữa, sau đó giữ L1 để
+   lái quét; thả L1 để dừng.
+3. Khi xe dừng, bấm **Tắt tay cầm**, rồi bấm **Lưu bản đồ**.
+   Mỗi lần lưu thành công tạo cặp `map.yaml` và `map.pgm` trên Jetson, trong
+   `~/lidar_test/rviz_maps/map_<thời điểm>/`. Panel hiển thị đường dẫn YAML
+   trong container (`/results/...`). Không ghi đè bản đồ cũ.
+4. Bấm **Kết thúc phiên quét** trước khi tạo một bản đồ mới hoặc chuyển sang
+   điều hướng. Để dùng bản đồ mới với AMCL, đặt `yaml_filename` vào đúng tệp
+   vừa lưu như mục 2. Panel chưa lưu pose graph để chỉnh sửa hoặc quét tiếp
+   một bản đồ SLAM Toolbox đã lưu.
+
+Panel quản lý riêng phiên SLAM nó tạo và giữ luồng điều khiển tay cầm hiện
+có. Lệnh `bash laptop/view_map.sh` không có tham số vẫn mở RViz theo cách cũ.
+
 ### 3. Laptop và chạy tuyến
 
 Clone cả repo trên laptop đã có ROS 2 Jazzy và RViz, rồi chạy các lệnh dưới đây từ thư mục gốc của repo. Relay gửi `jetson/navigation/stream_map.py` qua SSH để chạy trong container trên Jetson. Trong RViz (Fixed Frame: `map`), chọn **2D Goal Pose**. Nhấn tại vị trí đích, kéo mũi tên theo hướng đầu xe cần quay tới, rồi thả chuột. Thao tác này chỉ lập và hiển thị đường.
