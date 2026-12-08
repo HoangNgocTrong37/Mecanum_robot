@@ -125,3 +125,62 @@ test -s "$route_dir/selected_follow_path.json" &&
 ```
 
 Chạy `bash laptop/run_selected_follow.sh` từ repo trên laptop. Để hai cần analog ở giữa, giữ L1 để bám tuyến và thả L1 để dừng. Xe bám tuyến và quay tới hướng mũi tên ở đích; dung sai hướng cấu hình là 0,25 rad (khoảng 14°). Bản đồ phòng và tuyến là dữ liệu tạo riêng cho từng xe và môi trường.
+
+### 4. Thử đi vòng rồi nhập lại tuyến
+
+Bản thử dùng một tuyến RViz đã lưu như mục 3. Giữ nguyên tuyến tham chiếu trong
+suốt lượt thử. Khi có vật cản, `route_supervisor.py` dừng lệnh, hủy
+`FollowPath`, chờ kết quả cuối và xác nhận xe đã đứng yên bằng `/odom_lidar`.
+Từ vị trí dừng, nó gọi `ComputePathToPose` cho các điểm nhập phía sau đoạn bị
+chắn. Sau khi bám đường vòng, node kiểm tra sai số vị trí, hướng và đoạn phía
+trước rồi mới gửi phần tuyến gốc còn lại cho controller. Nếu không thể tiếp
+tục trong giới hạn đặt trước, node báo `LOCKED`. Không gọi điều hướng thẳng
+tới đích thay cho bước nhập tuyến.
+
+Cập nhật các tệp chạy trên Jetson từ thư mục repo rồi khởi động lại phiên
+planner/controller ở mục 3:
+
+```bash
+cp jetson/navigation/route_{supervisor,execution,geometry}.py jetson/navigation/nav2_plan.yaml ~/lidar_test/
+cp jetson/motor/gamepad_receiver.py ~/mecanum_ros2_usb/
+```
+
+Trên laptop, dùng bản mới của repo, chọn và lưu tuyến như mục 3. Chạy:
+
+```bash
+bash laptop/run_selected_follow.sh --detour
+```
+
+Giữ L1 để chạy; thả L1 kết thúc lượt. Chỉ chạy một client `FollowPath` và một
+chế độ điều khiển tại một thời điểm; không chọn tuyến mới trong khi thử.
+`/nav2_follow_cmd` là lệnh ứng viên của controller. Chế độ đi vòng chỉ đưa lệnh
+`/nav2_route_cmd` qua cổng motor khi gói còn hạn, L1 đang giữ và vùng LiDAR gần
+xe thông thoáng. Chế độ cũ vẫn dùng lệnh không có `--detour`. Nếu có thông báo
+không thể xác nhận action kết thúc, kiểm tra và khởi động lại action server
+trước lượt sau. Có thể xem `/route_supervisor/active_path` trong ROS graph
+trên Jetson; đường hiển thị trên laptop vẫn là tuyến tham chiếu.
+
+Phạm vi kiểm thử ban đầu: một đích, không có mốc bắt buộc trung gian, tuyến
+0,15–3,0 m, RPP đặt tốc độ tiến mong muốn 0,10 m/s. Tệp tuyến nhận cả
+`[x, y]` và `[x, y, yaw]`. Bản thử dùng đường tròn ngoại tiếp hình bao
+có thêm biên ước tính để kiểm tra mọi hướng, nên có thể loại lối hẹp mà xe vừa
+đủ lọt. Cổng LiDAR gần xe có thể giữ dừng dù planner tìm thấy đường. Các giá
+trị nhìn trước 0,40 m, tối đa 5 ứng viên trong 8 giây mỗi lượt tìm và dung sai
+nhập 0,08 m / 0,25 rad là giá trị khởi đầu. Trước khi tăng tốc hoặc mở rộng
+phạm vi, đo thời gian từ scan tới dừng và quãng dừng thực tế; chọn tầm kiểm
+tra đủ cho quãng phản ứng, quãng dừng và biên dự phòng. Mã hiện tại không
+chứng nhận được điều kiện này trên xe thật.
+
+Thử trên sàn thoáng và sẵn sàng thả L1. Ghi log các ca: (1) không vật cản,
+(2) đặt vật cản sau khi xe đã bắt đầu và chừa lối vòng, (3) chặn kín cả lối đi,
+(4) ngắt scan hoặc thả L1. Với ca (2), lưu hai đường và đối chiếu các trạng
+thái `HOLD_STOP → PLAN_DETOUR → FOLLOW_DETOUR → REJOIN_CHECK → FOLLOW_ROUTE`.
+Đo thời gian lập đường và sai số nhập bằng log; kiểm tra lệnh bằng 0 trong
+giai đoạn giữ dừng/tìm đường. Các trạng thái này xác nhận trình tự phần mềm;
+cần đo quãng dừng trên xe để đánh giá chuyển động thực.
+
+Chạy kiểm tra hình học trên PC (không cần ROS):
+
+```bash
+PYTHONPATH=jetson/navigation python3 -m unittest discover -s jetson/navigation/tests
+```

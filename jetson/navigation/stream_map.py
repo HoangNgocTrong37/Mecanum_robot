@@ -4,6 +4,7 @@ import math
 import os
 import select
 import sys
+import time
 
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -33,6 +34,17 @@ def send_map(msg, topic='/map'):
     }), flush=True)
 
 
+last_costmap = -math.inf
+
+
+def preview_costmap(msg):
+    global last_costmap
+    now = time.monotonic()
+    if now - last_costmap >= 0.9:
+        last_costmap = now
+        send_map(msg, '/global_costmap/costmap')
+
+
 def send_plan(msg):
     positions = [{'position': xyz(point.pose.position), 'rotation': quaternion(point.pose.orientation)}
                  for point in msg.poses]
@@ -50,7 +62,7 @@ map_sub = node.create_subscription(
 )
 costmap_sub = node.create_subscription(
     OccupancyGrid, '/global_costmap/costmap',
-    lambda msg: send_map(msg, '/global_costmap/costmap'),
+    preview_costmap,
     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
 )
 

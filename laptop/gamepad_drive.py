@@ -33,7 +33,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--drive', action='store_true', help='enable motor output while holding L1')
     mode.add_argument('--follow', action='store_true', help='hold L1 to enable the Nav2 trial')
+    mode.add_argument('--detour', action='store_true', help='hold L1 for online detour trial')
     args = parser.parse_args()
+    follow = args.follow or args.detour
     with open(args.device, 'rb', buffering=0) as joystick:
         fd = joystick.fileno()
         os.set_blocking(fd, False)
@@ -48,14 +50,14 @@ def main():
             '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6',
             os.environ.get('JETSON_SSH_HOST', 'trong@192.168.1.112'),
             'bash ~/mecanum_ros2_usb/run_gamepad_host.sh' +
-            (' --follow' if args.follow else ' --drive' if args.drive else ''),
+            (' --detour' if args.detour else ' --follow' if args.follow else ' --drive' if args.drive else ''),
         ]
-        if args.follow:
+        if follow:
             print('Để cần analog ở giữa. Giữ L1 để xe bám đường, thả L1 để dừng.', flush=True)
         else:
             print('Cần trái: tiến/lùi và đi ngang. Cần phải ngang: xoay. Giữ L1 để lái.', flush=True)
             print('Chế độ lái.' if args.drive else 'Chế độ kiểm tra: motor khóa.', flush=True)
-        checking = not (args.drive or args.follow)
+        checking = not (args.drive or follow)
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, bufsize=1) as connection:
             try:
@@ -83,7 +85,7 @@ def main():
                     position = tuple(stick(axes.get(i, 0)) for i in axis_indices)
                     if pressed is False and position == (0.0, 0.0, 0.0):
                         armed = True
-                    enabled = armed and pressed is True and (not args.follow or not any(position))
+                    enabled = armed and pressed is True and (not follow or not any(position))
                     if checking:
                         state = tuple(round(v, 2) for v in position) + (pressed, armed, enabled)
                         if last != state:
