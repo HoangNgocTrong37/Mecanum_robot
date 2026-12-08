@@ -22,7 +22,7 @@ Mã RF2O dựa trên [MAPIRlab/rf2o_laser_odometry](https://github.com/MAPIRlab/
 
 Nạp [firmware ESP32](esp32/esp32_mecanum_serial/esp32_mecanum_serial.ino) bằng Arduino IDE với board **ESP32 Dev Module**, core ESP32 3.x. Đấu dây theo bảng GPIO trong hướng dẫn phần động cơ.
 
-Đo lại bán kính bánh và nửa khoảng cách giữa các trục bánh. Xe gốc dùng `wheel_radius=0.047`, `lx=0.092`, `ly=0.1375` (m) và `pwm_per_rad_s=9.55` làm giá trị khởi đầu. Cập nhật chúng trong `keyboard_drive.py` và `gamepad_receiver.py`. Kiểm tra chiều lăn cùng dấu điều khiển khi kê bánh. Sửa vị trí và góc lắp LiDAR trong `rf2o_bringup.launch.py` và phần kiểm tra vật cản của `gamepad_receiver.py`. Cập nhật footprint trong cả hai YAML Nav2. Xe gốc dài 0,28 m, rộng 0,32 m, với LiDAR tiến 0,06 m, cao 0,165 m và yaw 180°.
+Đo lại bán kính bánh và nửa khoảng cách giữa các trục bánh. Xe gốc dùng `wheel_radius=0.047`, `lx=0.092`, `ly=0.1375` (m) và `pwm_per_rad_s=9.55` làm giá trị khởi đầu. Cập nhật chúng trong `keyboard_drive.py` và `gamepad_receiver.py`. Kiểm tra chiều lăn cùng dấu điều khiển khi kê bánh. Sửa vị trí và góc lắp LiDAR trong `rf2o_bringup.launch.py` và phần kiểm tra vật cản của `gamepad_receiver.py`. Cập nhật bán kính bao trong YAML lập đường và footprint trong YAML điều khiển. Xe gốc dài 0,28 m, rộng 0,32 m, với LiDAR tiến 0,06 m, cao 0,165 m và yaw 180°.
 
 ### 2. Jetson
 
@@ -31,7 +31,7 @@ Trong thư mục repo trên Jetson, chép mã từ `jetson/` vào hai thư mục
 ```bash
 mkdir -p ~/mecanum_ros2_usb ~/lidar_test/rf2o_ws/src
 cp -r jetson/motor/. ~/mecanum_ros2_usb/
-cp jetson/navigation/*.launch.py jetson/navigation/*.yaml jetson/navigation/run_{rf2o,slam,localization,nav2_plan}.sh jetson/navigation/follow_selected.py ~/lidar_test/
+cp jetson/navigation/*.launch.py jetson/navigation/*.yaml jetson/navigation/run_{rf2o,slam,localization,nav2_plan}.sh jetson/navigation/follow_selected.py jetson/navigation/replan_to_pose.xml jetson/navigation/route_{supervisor,execution,geometry}.py ~/lidar_test/
 cp jetson/motor/fastdds_udp.xml ~/lidar_test/
 cp -r jetson/navigation/rf2o_laser_odometry ~/lidar_test/rf2o_ws/src/
 
@@ -73,7 +73,7 @@ Dừng SLAM, đặt `yaml_filename` trong `~/lidar_test/nav2_plan.yaml` thành `
 
 ### 3. Laptop và chạy tuyến
 
-Clone cả repo trên laptop đã có ROS 2 Jazzy và RViz, rồi chạy các lệnh dưới đây từ thư mục gốc của repo. Relay gửi `jetson/navigation/stream_map.py` qua SSH để chạy trong container trên Jetson. Dùng **Publish Point** trong RViz để chọn đích.
+Clone cả repo trên laptop đã có ROS 2 Jazzy và RViz, rồi chạy các lệnh dưới đây từ thư mục gốc của repo. Relay chạy trong container Jetson qua SSH. Dùng **2D Goal Pose** trong RViz với Fixed Frame là `map`. Nhấn ở đích rồi kéo mũi tên theo hướng đầu xe cần quay tới.
 
 ```bash
 export JETSON_SSH_HOST=ten_dang_nhap@dia_chi_jetson
@@ -90,33 +90,36 @@ docker exec -it -e FASTRTPS_DEFAULT_PROFILES_FILE=/results/fastdds_udp.xml lidar
   bash -c 'source /opt/ros/humble/setup.bash && ros2 launch /results/nav2_follow.launch.py'
 ```
 
-Trong terminal laptop khác, nạp lại hai biến SSH ở trên. Khi RViz đã vẽ tuyến, lưu tuyến hiện tại và chuyển lên Jetson:
+Sau khi chọn đích trong RViz, đợi terminal mở RViz in **Đã lập và lưu đường** và xem chiều dài tuyến. Trong một terminal khác trên laptop, nạp lại hai biến SSH ở trên rồi chạy:
+
+```bash
+bash laptop/run_selected_follow.sh
+```
+
+Lệnh kiểm tra tuyến trước khi mở cổng ESP32. Xe có thể chạy tuyến do Nav2 lập trong vùng bản đồ khả dụng. Để cần analog ở giữa. Giữ L1 để cho phép chạy tới vị trí và hướng đã chọn, thả L1 để dừng. Trong khi chạy, Nav2 lập lại đường mỗi giây theo costmap và cập nhật đường trên RViz. Nếu lập đường hoặc điều khiển thất bại, Nav2 dừng và thử lại tối đa hai lần. Nếu vật cản chặn hết các lối đi, lượt chạy kết thúc.
+
+Mỗi lượt đã nhận đích lưu CSV trong `~/lidar_test/nav2_trials/` trên Jetson. File ghi tư thế lúc bắt đầu, lúc lượt kết thúc và sau khi đã gửi lệnh dừng 2 giây. Cột `outcome` cho biết lượt tới đích, bị hủy hay Nav2 báo lỗi.
+
+### 4. Quét bản đồ từ RViz
+
+Build bảng **Quét bản đồ** một lần trên laptop có ROS 2 Jazzy, Qt5 và colcon.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-export ROS_DOMAIN_ID=23 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-unset ROS_STATIC_PEERS FASTRTPS_DEFAULT_PROFILES_FILE
-route_dir=$(mktemp -d)
-ros2 topic echo /plan nav_msgs/msg/Path --qos-durability transient_local --once --timeout 5 > "$route_dir/path.yaml"
-python3 - "$route_dir" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-import yaml
-
-directory = Path(sys.argv[1])
-path = next(yaml.safe_load_all((directory / 'path.yaml').read_text()))
-points = [entry['pose']['position'] for entry in path['poses']]
-if len(points) < 2:
-    raise SystemExit('Chưa có tuyến hợp lệ trong RViz.')
-(directory / 'selected_follow_path.json').write_text(
-    json.dumps([[p['x'], p['y']] for p in points])
-)
-PY
-test -s "$route_dir/selected_follow_path.json" &&
-  scp -i "$JETSON_SSH_KEY" "$route_dir/selected_follow_path.json" "$JETSON_SSH_HOST:lidar_test/"
+panel_dir="$HOME/.local/share/mecanum_mapping_panel"
+colcon --log-base "$panel_dir/log" build --base-paths laptop/rviz_mapping_panel \
+  --build-base "$panel_dir/build" --install-base "$panel_dir/install"
+bash laptop/view_map.sh --mapping-panel
 ```
 
-Chạy `bash laptop/run_selected_follow.sh` từ repo trên laptop. Để hai cần analog ở giữa, giữ L1 để bám tuyến và thả L1 để dừng. Tuyến này dùng hướng đích 0°. Bản đồ phòng và tuyến là dữ liệu tạo riêng cho từng xe và môi trường.
+Kết nối LiDAR và dừng phiên SLAM hoặc Nav2 cũ trước khi bấm **Tạo bản đồ mới**. Nếu Nav2 đang chạy nền, kết thúc lượt bám tuyến rồi chạy `docker restart lidar-ros` trên Jetson để đưa container về trạng thái rảnh. Sau khi có bản đồ, bật tay cầm và giữ L1 để lái. Tắt tay cầm trước khi bấm **Lưu bản đồ**. Mỗi lần lưu tạo `map.yaml` và `map.pgm` trong một thư mục riêng dưới `~/lidar_test/rviz_maps/`. Bấm **Kết thúc phiên quét** trước khi chuyển về Nav2. Sau khi lưu thành công, bản đồ mới được chọn trong `nav2_plan.yaml`. Sau khi lưu, bấm **Kết thúc phiên quét** để dừng SLAM và khởi động Nav2 với bản đồ vừa chọn. Đợi Nav2 sẵn sàng rồi chọn **2D Goal Pose**.
+
+### 5. Thử đi vòng rồi nhập lại tuyến gốc
+
+Chế độ thử dưới đây giữ tuyến RViz làm tham chiếu. Khi gặp vật cản, xe dừng và bộ giám sát tìm mốc nhập lại phía sau đoạn bị chắn. Mỗi lượt chỉ dùng một chế độ bám tuyến.
+
+```bash
+bash laptop/run_selected_follow.sh --detour
+```
+
+Giữ L1 để cho phép chạy. Chế độ này áp dụng giới hạn PWM và vùng dừng gần xe. Có thể xem đường đang chạy trên Jetson ở `/route_supervisor/active_path`. Chạy kiểm tra logic đi vòng trên laptop bằng `PYTHONPATH=jetson/navigation python3 -m unittest discover -s jetson/navigation/tests`.

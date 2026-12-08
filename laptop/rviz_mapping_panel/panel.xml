@@ -1,0 +1,6 @@
+<library path="mapping_panel">
+  <class name="mecanum_mapping_panel/Mapping" type="mecanum_mapping::Panel"
+         base_class_type="rviz_common::Panel">
+    <description>Start a fresh SLAM session, drive with a gamepad and save the map.</description>
+  </class>
+</library>

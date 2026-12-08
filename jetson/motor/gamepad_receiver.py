@@ -6,11 +6,11 @@ import select
 import time
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, UInt8
 
 from keyboard_drive import (
     FORWARD_REQUEST, LATERAL_REQUEST, MANUAL_LATERAL_SIGN, MANUAL_ROTATION_SIGN,
@@ -19,16 +19,38 @@ from keyboard_drive import (
 from mecanum_bridge import MecanumBridge
 
 
+FOLLOW_MAX_YAW_RATE = 0.31
+
+
 class FollowGate:
-    def __init__(self, bridge):
+    def __init__(self, bridge, detour=False):
+        self.bridge = bridge
+        self.detour = detour
+        self.command_stamp = -math.inf
         self.command = None
         self.command_time = self.scan_time = self.odom_time = self.active_time = -math.inf
-        self.clear = False
-        self.enable_pub = bridge.create_publisher(Bool, '/nav2_follow_enable', 1)
-        bridge.create_subscription(Twist, '/nav2_follow_cmd', self.receive_command, 1)
+        self.scan_valid = self.near_body = self.ahead_blocked = False
+        self.sensor_block = None
+        if detour:
+            self.interlock_pub = bridge.create_publisher(UInt8, '/nav2_route_interlock', 1)
+            bridge.create_subscription(TwistStamped, '/nav2_route_cmd', self.receive_route, 1)
+        else:
+            self.enable_pub = bridge.create_publisher(Bool, '/nav2_follow_enable', 1)
+            bridge.create_subscription(Twist, '/nav2_follow_cmd', self.receive_command, 1)
+            bridge.create_subscription(Bool, '/nav2_follow_trial_active', self.receive_trial, 1)
         bridge.create_subscription(LaserScan, '/scan', self.receive_scan, qos_profile_sensor_data)
         bridge.create_subscription(Odometry, '/odom_lidar', self.receive_odom, qos_profile_sensor_data)
-        bridge.create_subscription(Bool, '/nav2_follow_trial_active', self.receive_trial, 1)
+
+    def receive_route(self, message):
+        self.command_stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        if message.header.frame_id == 'base_link' and self.fresh_route():
+            self.receive_command(message.twist)
+        else:
+            self.command = None
+
+    def fresh_route(self):
+        age = self.bridge.get_clock().now().nanoseconds * 1e-9 - self.command_stamp
+        return -0.05 <= age < 0.20
 
     def receive_command(self, message):
         self.command = message
@@ -43,7 +65,7 @@ class FollowGate:
     def receive_scan(self, message):
         self.scan_time = time.monotonic()
         hits = 0
-        self.clear = False
+        self.near_body = self.ahead_blocked = False
         for index, distance in enumerate(message.ranges):
             if not (math.isfinite(distance) and message.range_min <= distance <= message.range_max):
                 continue
@@ -54,35 +76,61 @@ class FollowGate:
             y = -distance * math.sin(angle)
             if abs(x) <= 0.15 and abs(y) <= 0.17:
                 continue
-            if math.hypot(x, y) < 0.27 or 0.15 < x < 0.37 and abs(y) < 0.23:
-                return
-        self.clear = hits >= 30
+            self.near_body |= math.hypot(x, y) < 0.27
+            self.ahead_blocked |= 0.15 < x < 0.37 and abs(y) < 0.23
+        self.scan_valid = hits >= 30
 
     def motor_request(self, held):
         now = time.monotonic()
-        ready = held and self.clear and now - min(self.scan_time, self.odom_time) < 0.35
-        self.enable_pub.publish(Bool(data=ready))
+        block = None
+        if held:
+            if not self.scan_valid or now - self.scan_time >= 0.35:
+                block = 'Chưa có dữ liệu LiDAR đủ mới để chạy theo tuyến.'
+            elif now - self.odom_time >= 0.35:
+                block = 'Dữ liệu odometry LiDAR đến muộn, đã dừng.'
+        if block is not None and block != self.sensor_block:
+            print(block, flush=True)
+        self.sensor_block = block
+        ready = held and block is None
+        active = now - self.active_time < 0.25
+        command_timeout = 0.25
+        if self.detour:
+            sensors_fresh = self.scan_valid and now - min(self.scan_time, self.odom_time) < 0.35
+            near_clear = sensors_fresh and not (self.near_body or self.ahead_blocked)
+            self.interlock_pub.publish(UInt8(data=int(held) | (int(near_clear) << 1)))
+            ready = held and near_clear
+            active = self.fresh_route()
+            command_timeout = 0.20
+            if not ready:
+                self.command = None
+        else:
+            self.enable_pub.publish(Bool(data=ready))
         result = Twist()
-        if ready and self.command is not None and now - min(self.command_time, self.active_time) < 0.25:
+        if (ready and not self.near_body and active and self.command is not None
+                and now - self.command_time < command_timeout):
             vx = self.command.linear.x
             wz = self.command.angular.z
-            if math.isfinite(vx) and math.isfinite(wz):
+            if math.isfinite(vx) and math.isfinite(wz) and not (vx > 0 and self.ahead_blocked):
                 # Bench-calibrated PWM conversion, bounded for the first floor trial.
                 result.linear.x = min(max(vx, 0.0), 0.10) * 3.54
-                result.angular.z = MANUAL_ROTATION_SIGN * max(-0.4, min(wz, 0.4)) * 4.29
+                limited_yaw = max(-FOLLOW_MAX_YAW_RATE, min(wz, FOLLOW_MAX_YAW_RATE))
+                result.angular.z = MANUAL_ROTATION_SIGN * limited_yaw * 4.29
         return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--drive', action='store_true')
-    parser.add_argument('--follow', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--drive', action='store_true')
+    mode.add_argument('--follow', action='store_true')
+    mode.add_argument('--detour', action='store_true')
     args = parser.parse_args()
+    follow_mode = args.follow or args.detour
     rclpy.init(args=[
-        '--ros-args', '-p', f'enable_motion:={str(args.drive or args.follow).lower()}',
+        '--ros-args', '-p', f'enable_motion:={str(args.drive or follow_mode).lower()}',
         '-p', 'port:=/dev/ttyUSB0', '-p', 'wheel_radius:=0.047',
         '-p', 'lx:=0.092', '-p', 'ly:=0.1375', '-p', 'pwm_per_rad_s:=9.55',
-        '-p', f'pwm_limit:={80 if args.follow else PWM_LIMIT}', '-p', f'max_vx:={FORWARD_REQUEST}',
+        '-p', f'pwm_limit:={80 if follow_mode else PWM_LIMIT}', '-p', f'max_vx:={FORWARD_REQUEST}',
         '-p', f'max_vy:={LATERAL_REQUEST}', '-p', f'max_wz:={ROTATION_REQUEST}',
         '-p', 'cmd_timeout:=0.3',
     ])
@@ -90,7 +138,7 @@ def main():
     try:
         bridge = MecanumBridge()
         bridge.destroy_subscription(bridge.sub)
-        follow = FollowGate(bridge) if args.follow else None
+        follow = FollowGate(bridge, args.detour) if follow_mode else None
         print('ESP32: bắt tay thành công.', flush=True)
         for token in range(1, 2**63):
             if not rclpy.ok() or bridge.fault:
