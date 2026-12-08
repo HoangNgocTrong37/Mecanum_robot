@@ -2,6 +2,8 @@
 
 Xe dùng Jetson Nano 2 GB, ESP32 nối USB, hai driver TB6612FNG và RPLIDAR A1. Jetson chạy ROS 2 Humble trong Docker. Laptop chạy RViz trên ROS 2 Jazzy và gửi thao tác tay cầm qua SSH.
 
+[Hướng dẫn đầy đủ cho laptop Linux mới](docs/LAPTOP_LINUX_VI.md) gồm cài ROS, SSH, tay cầm, bảng RViz, quét và lưu map, định vị AMCL, chạy Nav2 và lấy kết quả.
+
 ## Đọc mã nguồn
 
 | Nơi chạy | Mã nguồn |
