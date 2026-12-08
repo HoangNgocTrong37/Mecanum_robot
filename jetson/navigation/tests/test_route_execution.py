@@ -1,4 +1,3 @@
-import time
 import unittest
 
 from route_execution import StopTrial, run_trial
@@ -41,7 +40,7 @@ class SimulatedPort:
         entry = self.route.at(self.entry)
         return self.entry, Route([pose, Pose(pose.x, 1.6), Pose(entry.x, 1.6), entry])
 
-    def track(self, route, state, deadline, progress=None):
+    def track(self, route, state, progress=None):
         self.events.append(state)
         self.follow_starts.append(route.at(0))
         if len(self.follow_starts) == 1 and self.failure != 'CLEAR':
@@ -61,7 +60,7 @@ class SimulatedPort:
 
 class RouteExecutionTests(unittest.TestCase):
     def run_once(self, port):
-        run_trial(port, time.monotonic() + 1.0)
+        run_trial(port)
 
     def test_nominal_route_does_not_invoke_planner(self):
         port = SimulatedPort('CLEAR')

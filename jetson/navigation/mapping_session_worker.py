@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import select
 import signal
+import re
 import subprocess
 import sys
 import time
+from tempfile import NamedTemporaryFile
 from datetime import datetime
 
 import rclpy
@@ -45,6 +47,35 @@ def new_path():
     return directory / 'map'
 
 
+def select_navigation_map(filename):
+    config = Path('/results/nav2_plan.yaml')
+    text = config.read_text()
+    updated, count = re.subn(r'(?m)^(\s*yaml_filename:)\s*.*$',
+                            lambda match: f'{match[1]} {filename}', text)
+    if count != 1:
+        raise RuntimeError('Cấu hình Nav2 phải có một yaml_filename.')
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode='w', dir=config.parent, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(updated)
+        temporary.chmod(config.stat().st_mode & 0o777)
+        temporary.replace(config)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def start_navigation():
+    logs = Path('/results/logs')
+    logs.mkdir(exist_ok=True)
+    for launch in ('nav2_plan', 'nav2_follow'):
+        with (logs / f'{launch}_rviz.log').open('a') as output:
+            subprocess.Popen(['ros2', 'launch', f'/results/{launch}.launch.py'],
+                             stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                             start_new_session=True)
+
+
 def run():
     pattern = ('[r]plidar_node|[r]f2o_laser_odometry_node|[a]sync_slam_toolbox_node|'
                '[l]ocalization_slam_toolbox_node|[p]lanner_server|[c]ontroller_server|/[m]ap_server')
@@ -68,6 +99,8 @@ def run():
                                    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     mapping = saver = None
     base = None
+    saved = False
+    navigate = False
     buf = bytearray()
     try:
         mapping = child(['ros2', 'launch', '/results/slam_bringup.launch.py'])
@@ -88,7 +121,14 @@ def run():
                     stop(saver)
                 files = [base.with_suffix(suffix) for suffix in ('.yaml', '.pgm')]
                 if saver.returncode == 0 and all(p.is_file() and p.stat().st_size for p in files):
+                    try:
+                        select_navigation_map(base.with_suffix('.yaml'))
+                    except (OSError, RuntimeError) as error:
+                        event('SAVE_ERROR', f'Đã lưu bản đồ, nhưng chưa chọn được cho Nav2. {error}')
+                        saver = None
+                        continue
                     event('SAVED', str(base.with_suffix('.yaml')))
+                    saved = True
                 else:
                     event('SAVE_ERROR', 'Không lưu đủ YAML và PGM; kiểm tra log.')
                 saver = None
@@ -103,6 +143,11 @@ def run():
             while b'\n' in buf:
                 line, _, rest = buf.partition(b'\n')
                 buf[:] = rest
+                if line == b'FINISH':
+                    if saver is not None:
+                        raise RuntimeError('Đợi lưu bản đồ hoàn tất trước khi kết thúc.')
+                    navigate = saved
+                    break
                 if line != b'SAVE' or saver is not None:
                     continue
                 if last_map is None or now - last_map > 5:
@@ -116,11 +161,16 @@ def run():
                     continue
                 save_deadline = now + 30
                 event('SAVING', str(base))
+            if navigate:
+                break
     finally:
         stop(saver)
         stop(mapping)
         node.destroy_node()
         rclpy.try_shutdown()
+    if navigate:
+        start_navigation()
+        event('NAVIGATION', 'Đã khởi động Nav2 với bản đồ vừa lưu.')
 
 
 def main():

@@ -6,9 +6,10 @@ from pathlib import Path
 import shlex
 import signal
 import subprocess
+import time
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -67,6 +68,15 @@ def main():
         stream.stdin.flush()
 
     goal_subscription = node.create_subscription(PoseStamped, '/goal_pose', selected, 1)
+
+    def clicked(msg):
+        goal = PoseStamped()
+        goal.header = msg.header
+        goal.pose.position = msg.point
+        goal.pose.orientation.w = 1.0
+        selected(goal)
+
+    point_subscription = node.create_subscription(PointStamped, '/clicked_point', clicked, 1)
     first_map = True
     try:
         for line in stream.stdout:
@@ -123,4 +133,13 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        while True:
+            try:
+                main()
+                break
+            except (RuntimeError, OSError) as error:
+                print(f'Đang nối lại luồng bản đồ Jetson. {error}', flush=True)
+                time.sleep(2)
+    except KeyboardInterrupt:
+        pass

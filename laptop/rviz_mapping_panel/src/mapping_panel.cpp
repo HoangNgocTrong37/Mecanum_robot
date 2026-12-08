@@ -36,7 +36,7 @@ public:
       }
       log_.clear();
       input_.clear();
-      ready_ = saving_ = stopping_ = false;
+      ready_ = saving_ = stopping_ = navigation_ = false;
       mapping_.start("python3", {root + "/mapping_session.py"});
       set_status(tr("Đang mở phiên SLAM mới. Chờ bản đồ đầu tiên."));
     });
@@ -60,6 +60,7 @@ public:
     connect(finish_, &QPushButton::clicked, this, [this]() {
       stop_drive();
       stopping_ = true;
+      mapping_.write("FINISH\n");
       mapping_.closeWriteChannel();
       set_status(tr("Đang kết thúc phiên SLAM."));
     });
@@ -97,7 +98,9 @@ public:
         stop_drive();
         ready_ = saving_ = stopping_ = false;
         if (code == 0 && status == QProcess::NormalExit) {
-          set_status(tr("Phiên quét đã kết thúc. Có thể tạo bản đồ mới."));
+          set_status(navigation_ ?
+            tr("Nav2 đang khởi động. Chọn 2D Goal Pose khi bản đồ sẵn sàng.") :
+            tr("Phiên quét đã kết thúc. Có thể tạo bản đồ mới."));
         } else if (!state_->text().startsWith(tr("Lỗi:"))) {
           set_status(tr("Lỗi: mất kết nối với phiên quét."));
         }
@@ -147,6 +150,8 @@ private:
       } else if (line.startsWith("SAVE_ERROR ")) {
         saving_ = false;
         set_status(tr("Lỗi lưu: %1").arg(QString::fromUtf8(line.mid(11))));
+      } else if (line.startsWith("NAVIGATION ")) {
+        navigation_ = true;
       } else if (line.startsWith("ERROR ")) {
         set_status(tr("Lỗi: %1").arg(QString::fromUtf8(line.mid(6))));
       }
@@ -174,7 +179,7 @@ private:
   QPushButton *start_, *drive_, *save_, *finish_;
   QLabel *state_;
   QByteArray log_, input_;
-  bool ready_ = false, saving_ = false, stopping_ = false;
+  bool ready_ = false, saving_ = false, stopping_ = false, navigation_ = false;
 };
 }  // namespace mecanum_mapping
 

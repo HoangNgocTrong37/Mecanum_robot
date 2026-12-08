@@ -1,21 +1,19 @@
 """Select which path to execute; ROS actions and the velocity gate live in the adapter."""
 import math
-import time
-
 from route_geometry import Route, blocked_interval, segment_clear, within
 
 # Initial low-speed trial values, not measured stopping guarantees.
 RADIUS = math.hypot(0.14 + 0.02, 0.16 + 0.02) + 0.03
 STEP, LOOK_AHEAD, ENTRY_STEP = 0.025, 0.40, 0.15
 ENTRY_XY, ENTRY_YAW, MAX_CANDIDATES = 0.08, 0.25, 5
-MAX_SEARCH, MAX_TRIAL, MAX_DETOURS = 8.0, 120.0, 3
+MAX_SEARCH, MAX_DETOURS = 8.0, 3
 
 
 class StopTrial(RuntimeError):
     pass
 
 
-def run_trial(port, deadline):
+def run_trial(port):
     """Drive the stop/plan/rejoin loop using the fail-closed controller adapter."""
     progress = 0.0
     route = port.route
@@ -26,7 +24,7 @@ def run_trial(port, deadline):
     if data[0].distance(route.at(0)) > .20:
         raise StopTrial('Xe cách đầu tuyến quá 0,20 m. Lập lại tuyến gốc.')
 
-    while port.running() and time.monotonic() < deadline:
+    while port.running():
         pose, grid = data[:2]
         if within(pose, route.at(route.length), ENTRY_XY, ENTRY_YAW) and (
                 progress >= route.length - 0.12):
@@ -51,7 +49,7 @@ def run_trial(port, deadline):
             if (data[0].distance(detour.at(0)) > .12
                     or blocked_interval(detour, data[1], 0, detour.length, RADIUS, STEP)):
                 continue
-            outcome = port.track(detour, 'FOLLOW_DETOUR', deadline)
+            outcome = port.track(detour, 'FOLLOW_DETOUR')
             data = port.wait_stopped()
             if outcome == 'DONE':
                 port.state('REJOIN_CHECK', f's={entry:.2f}')
@@ -77,7 +75,7 @@ def run_trial(port, deadline):
         part = Route(route.suffix(start))
         if len(part.poses) < 2:
             raise StopTrial('Xe lệch khỏi tư thế đích hoặc không còn đoạn tuyến hợp lệ.')
-        outcome = port.track(part, 'FOLLOW_ROUTE', deadline, advance)
+        outcome = port.track(part, 'FOLLOW_ROUTE', advance)
         data = port.wait_stopped()
         if outcome == 'DONE':
             if within(data[0], route.at(route.length), ENTRY_XY, ENTRY_YAW):
@@ -89,4 +87,4 @@ def run_trial(port, deadline):
             continue
         if outcome not in ('BLOCKED', 'STALE'):
             raise StopTrial(f'Dừng khi bám tuyến gốc: {outcome}')
-    raise StopTrial('Lượt thử quá thời hạn.')
+    raise StopTrial('ROS đã dừng.')

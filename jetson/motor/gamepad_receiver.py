@@ -19,6 +19,9 @@ from keyboard_drive import (
 from mecanum_bridge import MecanumBridge
 
 
+FOLLOW_MAX_YAW_RATE = 0.31
+
+
 class FollowGate:
     def __init__(self, bridge, detour=False):
         self.bridge = bridge
@@ -26,7 +29,8 @@ class FollowGate:
         self.command_stamp = -math.inf
         self.command = None
         self.command_time = self.scan_time = self.odom_time = self.active_time = -math.inf
-        self.clear = False
+        self.scan_valid = self.near_body = self.ahead_blocked = False
+        self.sensor_block = None
         if detour:
             self.interlock_pub = bridge.create_publisher(UInt8, '/nav2_route_interlock', 1)
             bridge.create_subscription(TwistStamped, '/nav2_route_cmd', self.receive_route, 1)
@@ -61,7 +65,7 @@ class FollowGate:
     def receive_scan(self, message):
         self.scan_time = time.monotonic()
         hits = 0
-        self.clear = False
+        self.near_body = self.ahead_blocked = False
         for index, distance in enumerate(message.ranges):
             if not (math.isfinite(distance) and message.range_min <= distance <= message.range_max):
                 continue
@@ -72,32 +76,45 @@ class FollowGate:
             y = -distance * math.sin(angle)
             if abs(x) <= 0.15 and abs(y) <= 0.17:
                 continue
-            if math.hypot(x, y) < 0.27 or 0.15 < x < 0.37 and abs(y) < 0.23:
-                return
-        self.clear = hits >= 30
+            self.near_body |= math.hypot(x, y) < 0.27
+            self.ahead_blocked |= 0.15 < x < 0.37 and abs(y) < 0.23
+        self.scan_valid = hits >= 30
 
     def motor_request(self, held):
         now = time.monotonic()
-        near_clear = self.clear and now - min(self.scan_time, self.odom_time) < 0.35
-        ready = held and near_clear
+        block = None
+        if held:
+            if not self.scan_valid or now - self.scan_time >= 0.35:
+                block = 'Chưa có dữ liệu LiDAR đủ mới để chạy theo tuyến.'
+            elif now - self.odom_time >= 0.35:
+                block = 'Dữ liệu odometry LiDAR đến muộn, đã dừng.'
+        if block is not None and block != self.sensor_block:
+            print(block, flush=True)
+        self.sensor_block = block
+        ready = held and block is None
+        active = now - self.active_time < 0.25
+        command_timeout = 0.25
         if self.detour:
-            # L1 does not disappear when a proximal obstacle blocks motor output.
+            sensors_fresh = self.scan_valid and now - min(self.scan_time, self.odom_time) < 0.35
+            near_clear = sensors_fresh and not (self.near_body or self.ahead_blocked)
             self.interlock_pub.publish(UInt8(data=int(held) | (int(near_clear) << 1)))
+            ready = held and near_clear
             active = self.fresh_route()
+            command_timeout = 0.20
             if not ready:
                 self.command = None
         else:
             self.enable_pub.publish(Bool(data=ready))
-            active = now - self.active_time < 0.25
         result = Twist()
-        command_timeout = 0.20 if self.detour else 0.25
-        if ready and active and self.command is not None and now - self.command_time < command_timeout:
+        if (ready and not self.near_body and active and self.command is not None
+                and now - self.command_time < command_timeout):
             vx = self.command.linear.x
             wz = self.command.angular.z
-            if math.isfinite(vx) and math.isfinite(wz):
+            if math.isfinite(vx) and math.isfinite(wz) and not (vx > 0 and self.ahead_blocked):
                 # Bench-calibrated PWM conversion, bounded for the first floor trial.
                 result.linear.x = min(max(vx, 0.0), 0.10) * 3.54
-                result.angular.z = MANUAL_ROTATION_SIGN * max(-0.4, min(wz, 0.4)) * 4.29
+                limited_yaw = max(-FOLLOW_MAX_YAW_RATE, min(wz, FOLLOW_MAX_YAW_RATE))
+                result.angular.z = MANUAL_ROTATION_SIGN * limited_yaw * 4.29
         return result
 
 

@@ -5,12 +5,16 @@ import os
 import select
 import sys
 import time
+from contextlib import suppress
+from pathlib import Path as FilePath
+from tempfile import NamedTemporaryFile
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 from nav2_msgs.action import ComputePathToPose
 from rclpy.action import ActionClient
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
@@ -34,6 +38,12 @@ def send_map(msg, topic='/map'):
     }), flush=True)
 
 
+def send_plan(msg):
+    poses = [{'position': xyz(pose.pose.position), 'rotation': quaternion(pose.pose.orientation)}
+             for pose in msg.poses]
+    print(json.dumps({'plan': poses}), flush=True)
+
+
 last_costmap = -math.inf
 
 
@@ -45,12 +55,6 @@ def preview_costmap(msg):
         send_map(msg, '/global_costmap/costmap')
 
 
-def send_plan(msg):
-    positions = [{'position': xyz(point.pose.position), 'rotation': quaternion(point.pose.orientation)}
-                 for point in msg.poses]
-    print(json.dumps({'plan': positions}), flush=True)
-
-
 rclpy.init()
 node = Node('ssh_map_stream')
 planner = ActionClient(node, ComputePathToPose, '/compute_path_to_pose')
@@ -60,6 +64,7 @@ map_sub = node.create_subscription(
     OccupancyGrid, '/map', send_map,
     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
 )
+plan_sub = node.create_subscription(Path, '/plan', send_plan, 10)
 costmap_sub = node.create_subscription(
     OccupancyGrid, '/global_costmap/costmap',
     preview_costmap,
@@ -67,8 +72,10 @@ costmap_sub = node.create_subscription(
 )
 
 
+selected_path = FilePath('/results/selected_follow_path.json')
 request_pending = False
 incoming = bytearray()
+running = True
 
 
 def report_plan_error(message):
@@ -76,34 +83,60 @@ def report_plan_error(message):
     print(json.dumps({'status': message}), flush=True)
 
 
-def plan_completed(future):
+def plan_completed(future, goal_yaw):
     global request_pending
     request_pending = False
     result = future.result()
     if result.status == GoalStatus.STATUS_SUCCEEDED and result.result.path.poses:
-        send_plan(result.result.path)
-        print(json.dumps({'status': f'Đã lập đường: {len(result.result.path.poses)} điểm.'}),
-              flush=True)
+        points = []
+        for pose in result.result.path.poses:
+            x, y, _ = xyz(pose.pose.position)
+            q = pose.pose.orientation
+            yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+            points.append([x, y, yaw])
+        points[-1][2] = goal_yaw
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode='w', dir=selected_path.parent, delete=False) as output:
+                temporary = FilePath(output.name)
+                json.dump(points, output)
+            temporary.replace(selected_path)
+        except OSError as error:
+            report_plan_error(f'Không lưu được đường: {error}')
+            return
+        finally:
+            if temporary is not None:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+        length = sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:]))
+        distance = f'{length:.2f}'.replace('.', ',')
+        print(json.dumps({'status': f'Đã lập và lưu đường: {distance} m, {len(points)} điểm.'}), flush=True)
     else:
         report_plan_error('Nav2 không tìm được đường đến điểm đã chọn.')
 
 
-def goal_received(future):
+def goal_received(future, goal_yaw):
     global request_pending
     goal = future.result()
     if goal.accepted:
-        goal.get_result_async().add_done_callback(plan_completed)
+        goal.get_result_async().add_done_callback(lambda result: plan_completed(result, goal_yaw))
     else:
         request_pending = False
         report_plan_error('Nav2 từ chối điểm đã chọn.')
 
 
-def request_plan(x, y, yaw):
+def request_plan(x, y, yaw=0.0):
     global request_pending
     if not all(math.isfinite(value) for value in (x, y, yaw)):
+        report_plan_error('Vị trí hoặc hướng đích không hợp lệ.')
         return
     if request_pending:
         print(json.dumps({'status': 'Đang lập đường. Hãy đợi rồi chọn lại.'}), flush=True)
+        return
+    try:
+        selected_path.unlink(missing_ok=True)
+    except OSError as error:
+        report_plan_error(f'Không xóa được đường đã chọn trước đó: {error}')
         return
     if not planner.server_is_ready():
         report_plan_error('Planner Nav2 chưa sẵn sàng.')
@@ -117,8 +150,7 @@ def request_plan(x, y, yaw):
     request.goal.pose.orientation.w = math.cos(yaw / 2)
     request.planner_id = 'GridBased'
     request_pending = True
-    print(json.dumps({'plan': []}), flush=True)
-    planner.send_goal_async(request).add_done_callback(goal_received)
+    planner.send_goal_async(request).add_done_callback(lambda goal: goal_received(goal, yaw))
 
 
 def handle_input():
@@ -126,7 +158,6 @@ def handle_input():
         return True
     data = os.read(sys.stdin.fileno(), 4096)
     if not data:
-        rclpy.try_shutdown()
         return False
     incoming.extend(data)
     while b'\n' in incoming:
@@ -134,8 +165,7 @@ def handle_input():
         incoming[:] = rest
         try:
             command = json.loads(line)
-            x, y, yaw = command['goal']
-            request_plan(float(x), float(y), float(yaw))
+            request_plan(*map(float, command['goal']))
         except (KeyError, TypeError, ValueError):
             print(json.dumps({'status': 'Vị trí hoặc hướng đích không hợp lệ.'}), flush=True)
     if len(incoming) > 4096:
@@ -144,7 +174,9 @@ def handle_input():
 
 
 def send_pose():
+    global running
     if not handle_input():
+        running = False
         return
     if buffer.can_transform('map', 'base_link', Time()):
         pose = buffer.lookup_transform('map', 'base_link', Time()).transform
@@ -155,8 +187,9 @@ def send_pose():
 
 timer = node.create_timer(0.2, send_pose)
 try:
-    rclpy.spin(node)
-except (KeyboardInterrupt, BrokenPipeError):
+    while running and rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=0.25)
+except (KeyboardInterrupt, BrokenPipeError, ExternalShutdownException):
     pass
 finally:
     node.destroy_node()

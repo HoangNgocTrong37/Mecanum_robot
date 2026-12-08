@@ -43,7 +43,9 @@ class Route:
     def samples(self, start, end, step):
         end = min(self.length, end)
         # Include vertices: a short corner must not be replaced by a chord.
-        stations = [start, *[s for s in self.s if start < s < end], end]
+        first_vertex = bisect.bisect_right(self.s, start)
+        last_vertex = bisect.bisect_left(self.s, end)
+        stations = [start, *self.s[first_vertex:last_vertex], end]
         yield start, self.at(start)
         for a, b in zip(stations, stations[1:]):
             count = math.ceil((b - a) / step)

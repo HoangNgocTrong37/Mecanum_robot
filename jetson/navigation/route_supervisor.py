@@ -1,4 +1,5 @@
 """Run one selected route, detouring on the live costmap before rejoining it."""
+import argparse
 import json
 import math
 import time
@@ -20,7 +21,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from route_geometry import Grid, Pose, Route, blocked_interval, candidates, segment_clear
 
 from route_execution import (ENTRY_STEP, ENTRY_XY, LOOK_AHEAD, MAX_CANDIDATES, MAX_SEARCH,
-                             MAX_TRIAL, RADIUS, STEP, StopTrial, run_trial)
+                             RADIUS, STEP, StopTrial, run_trial)
 
 SCAN_AGE, ODOM_AGE, TF_AGE, GRID_AGE = 0.35, 0.35, 0.5, 0.65
 HELD, NEAR_CLEAR = 1, 2
@@ -40,16 +41,16 @@ def pose_from_msg(msg):
 
 def load_route(filename):
     points = json.loads(Path(filename).read_text())
-    if not isinstance(points, list) or not 2 <= len(points) <= 400:
-        raise ValueError('Tuyến cần 2–400 điểm.')
+    if not isinstance(points, list) or len(points) < 2:
+        raise ValueError('Chế độ đi vòng cần tuyến có đoạn di chuyển.')
     if any(not isinstance(p, list) or len(p) not in (2, 3) for p in points):
         raise ValueError('Dùng các điểm [x, y] hoặc [x, y, yaw].')
     poses = [Pose(*map(float, p)) for p in points]
     if any(not all(map(math.isfinite, (p.x, p.y, p.yaw))) for p in poses):
         raise ValueError('Tọa độ tuyến không hợp lệ.')
     route = Route(poses)
-    if not 0.15 <= route.length <= 3.0:
-        raise ValueError('Chế độ thử giới hạn tuyến từ 0,15 đến 3,0 m.')
+    if not math.isfinite(route.length) or route.length <= 0:
+        raise ValueError('Chế độ đi vòng cần tuyến có đoạn di chuyển hợp lệ.')
     return route
 
 
@@ -202,7 +203,7 @@ class Supervisor(Node):
             if not self.until(result, time.monotonic() + 2.0):
                 raise StopTrial('Goal cũ chưa thực sự kết thúc. Khởi động lại action server trước lượt tiếp theo.')
 
-    def track(self, route, state, deadline, progress=None):
+    def track(self, route, state, progress=None):
         self.state(state)
         self.require_held()
         if not self.bits() & NEAR_CLEAR:
@@ -213,7 +214,7 @@ class Supervisor(Node):
         goal.path.header.stamp = self.get_clock().now().to_msg()
         goal.path.poses = [self.pose_msg(pose) for pose in route.poses]
         self.active_path.publish(goal.path)
-        handle, result = self.request(self.controller, goal, min(deadline, time.monotonic() + 2.0))
+        handle, result = self.request(self.controller, goal, time.monotonic() + 2.0)
         if handle is None:
             raise StopTrial('Controller từ chối đường.')
         station = 0.0
@@ -223,7 +224,7 @@ class Supervisor(Node):
             # previous action. The controller must have no other action client.
             sub = self.create_subscription(Twist, '/nav2_follow_cmd',
                                            lambda msg: setattr(self, 'raw', msg), 1)
-            while time.monotonic() < deadline and rclpy.ok():
+            while rclpy.ok():
                 self.spin()
                 self.require_held()
                 data = self.snapshot()
@@ -249,7 +250,7 @@ class Supervisor(Node):
                         self.send(msg)
                     else:
                         raise StopTrial('Lệnh điều khiển không hợp lệ.')
-            raise StopTrial('Lượt thử quá thời hạn.')
+            raise StopTrial('ROS đã dừng.')
         finally:
             self.closed()
             if sub is not None:
@@ -286,7 +287,7 @@ class Supervisor(Node):
             if reply.status != GoalStatus.STATUS_SUCCEEDED:
                 continue
             msg = reply.result.path
-            if msg.header.frame_id != 'map' or not 2 <= len(msg.poses) <= 1000:
+            if msg.header.frame_id != 'map' or len(msg.poses) < 2:
                 continue
             try:
                 poses = [pose_from_msg(p.pose) for p in msg.poses]
@@ -298,7 +299,7 @@ class Supervisor(Node):
                 continue
             poses[-1] = Pose(poses[-1].x, poses[-1].y, target.yaw)
             detour = Route(poses)
-            if (not 0.05 <= detour.length <= 5.0
+            if (not math.isfinite(detour.length) or detour.length <= 0
                     or not segment_clear(live_grid, live_pose, poses[0], RADIUS, STEP)
                     or blocked_interval(detour, live_grid, 0, detour.length, RADIUS, STEP)
                     or not segment_clear(live_grid, poses[-1], target, RADIUS, STEP)
@@ -309,13 +310,12 @@ class Supervisor(Node):
 
     def run(self):
         self.state('WAIT_L1')
-        arm_deadline = time.monotonic() + 30.0
+        arm_deadline = time.monotonic() + 60.0
         while not self.bits() & HELD:
             self.spin()
             if not rclpy.ok() or time.monotonic() >= arm_deadline:
                 raise StopTrial('Chưa nhận được L1.')
-        deadline = time.monotonic() + MAX_TRIAL
-        run_trial(self, deadline)
+        run_trial(self)
 
     @staticmethod
     def running():
@@ -323,7 +323,15 @@ class Supervisor(Node):
 
 
 def main():
-    route = load_route('/results/selected_follow_path.json')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--validate-route', action='store_true')
+    args = parser.parse_args()
+    try:
+        route = load_route('/results/selected_follow_path.json')
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'Không có tuyến thử hợp lệ trong RViz. {error}') from error
+    if args.validate_route:
+        return 0
     rclpy.init()
     node = Supervisor(route)
     try:
