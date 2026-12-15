@@ -6,9 +6,10 @@ Xe dùng Jetson Nano 2 GB, ESP32 nối USB, hai driver TB6612FNG và RPLIDAR A1.
 
 | Nơi chạy | Mã nguồn |
 |---|---|
-| ESP32 | [esp32/](esp32/) chứa một tệp firmware `esp32_mecanum_serial.ino`. |
-| Jetson Nano | [jetson/motor/](jetson/motor/) chứa cầu nối Twist–PWM và phần nhận lệnh điều khiển. [jetson/navigation/](jetson/navigation/) chứa Docker, LiDAR, RF2O, SLAM và Nav2. |
+| ESP32 | [esp32/esp32_mecanum_serial/](esp32/esp32_mecanum_serial/) (firmware V2 PWM) và [esp32/esp32_mecanum_v3/](esp32/esp32_mecanum_v3/) (**firmware V3 `MECANUM_TWIST_V3`** có vòng kín PI MPU6500/6050 + đo dòng/chốt quá dòng INA219 + GPIO5 FR PWM). |
+| Jetson Nano | [jetson/motor/](jetson/motor/) chứa cầu nối V2/V3 (`mecanum_bridge.py`, `control_core.py`, `gamepad_receiver.py`, `keyboard_drive.py`). [jetson/navigation/](jetson/navigation/) chứa Docker, LiDAR, RF2O, SLAM, Nav2 và [jetson/navigation/nav2_exp/](jetson/navigation/nav2_exp/) (stack thực nghiệm Nav2 TN1–TN5 kèm cầu nối an toàn `/scan` + `TF`). |
 | Laptop | [laptop/](laptop/) chứa trình đọc tay cầm, cấu hình RViz và các lệnh gửi yêu cầu qua SSH. |
+| Thực nghiệm & Phân tích | [experiments/](experiments/) chứa toàn bộ mã chạy thí nghiệm, script phân tích, báo cáo, dump tham số và hình vẽ cho **ESP32 V3 (TN3–TN5)**, **M01/M02 (SLAM & AMCL)** và **Nav2 (TN1–TN5)**. |
 
 [Sơ đồ đấu dây và giao thức USB](jetson/motor/README_VI.md)
 
@@ -123,3 +124,9 @@ bash laptop/run_selected_follow.sh --detour
 ```
 
 Giữ L1 để cho phép chạy. Chế độ này áp dụng giới hạn PWM và vùng dừng gần xe. Có thể xem đường đang chạy trên Jetson ở `/route_supervisor/active_path`. Chạy kiểm tra logic đi vòng trên laptop bằng `PYTHONPATH=jetson/navigation python3 -m unittest discover -s jetson/navigation/tests`.
+
+### 6. Firmware V3, cầu nối an toàn và bộ thí nghiệm TN1–TN5 / M01–M02
+
+- **Firmware V3 vận hành thực tế:** [esp32/esp32_mecanum_v3/esp32_mecanum_v3.ino](esp32/esp32_mecanum_v3/esp32_mecanum_v3.ino) (xem [hướng dẫn biên dịch và tham số V3](esp32/esp32_mecanum_v3/README.md)).
+- **Stack thực nghiệm Nav2 TN1–TN5 + cầu nối an toàn:** [jetson/navigation/nav2_exp/](jetson/navigation/nav2_exp/) (`nav2_exp.launch.py`, `nav2_exp.yaml`, `nav2_safety_bridge.py`, `scan_gate.py`, `nav2_exp_runner.py`, `param_dumps/`).
+- **Toàn bộ mã chạy, script phân tích, báo cáo và đồ thị thực nghiệm:** xem mục lục tại [experiments/README.md](experiments/README.md).

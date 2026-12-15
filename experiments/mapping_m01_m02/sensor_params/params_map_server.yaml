@@ -1,0 +1,8 @@
+/map_server:
+  ros__parameters:
+    /bond_disable_heartbeat_timeout: true
+    frame_id: map
+    topic_name: map
+    use_sim_time: false
+    yaml_filename: /results/rviz_maps/map_M01_20261215/map.yaml
+

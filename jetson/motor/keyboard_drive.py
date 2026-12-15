@@ -13,6 +13,7 @@ from geometry_msgs.msg import Twist
 from rclpy.signals import SignalHandlerOptions
 
 from mecanum_bridge import MecanumBridge
+from control_core import TWIST_V3_MANUAL
 
 
 # Requests set the PWM targets below. These are not measured speeds.
@@ -20,8 +21,7 @@ FORWARD_REQUEST = 0.492  # PWM 100
 LATERAL_REQUEST = 0.689  # PWM 140
 ROTATION_REQUEST = 1.717  # PWM 80
 PWM_LIMIT = 140
-# ESP32 firmware v2 fixes the left/right wiring swap, so no sign flip is needed.
-# Use -1 for both only with the old v1 firmware.
+# Positive lateral requests in the current bridge move this chassis right.
 MANUAL_LATERAL_SIGN = 1
 MANUAL_ROTATION_SIGN = 1
 
@@ -61,6 +61,10 @@ def drive(bridge, fd, check):
             command = next((KEYS[key] for key in reversed(keys) if key in KEYS), None)
         if command is None:
             continue
+        if bridge.twist_mode:
+            command = tuple(v / old * new for v, old, new in
+                            zip(command, (FORWARD_REQUEST, LATERAL_REQUEST, ROTATION_REQUEST),
+                                TWIST_V3_MANUAL))
         message = Twist()
         message.linear.x, message.linear.y, message.angular.z = command
         bridge.on_cmd(message)

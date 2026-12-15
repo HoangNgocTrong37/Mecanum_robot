@@ -3,6 +3,8 @@ import argparse
 import math
 import os
 import select
+import secrets
+import socket
 import time
 
 import rclpy
@@ -17,9 +19,68 @@ from keyboard_drive import (
     PWM_LIMIT, ROTATION_REQUEST,
 )
 from mecanum_bridge import MecanumBridge
+from control_core import TWIST_V3_MANUAL
 
 
 FOLLOW_MAX_YAW_RATE = 0.31
+
+
+def manual_request(values, twist_mode=False):
+    mx, my, mz = TWIST_V3_MANUAL if twist_mode else (FORWARD_REQUEST, LATERAL_REQUEST, ROTATION_REQUEST)
+    request = Twist()
+    request.linear.x = values[0] * mx
+    request.linear.y = values[1] * MANUAL_LATERAL_SIGN * my
+    request.angular.z = values[2] * MANUAL_ROTATION_SIGN * mz
+    return request
+
+
+def datagram_gamepad(bridge):
+    """Use short-lived UDP challenges so delayed packets cannot renew motion."""
+    secret = secrets.token_hex(24)
+    pending = {}
+    client = None
+    sequence = 0
+    next_poll = time.monotonic()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
+        channel.bind(('0.0.0.0', 0))
+        print(f'UDP_READY {channel.getsockname()[1]} {secret}', flush=True)
+        while rclpy.ok() and not bridge.fault:
+            rclpy.spin_once(bridge, timeout_sec=0)
+            now = time.monotonic()
+            if client is not None and now >= next_poll:
+                sequence += 1
+                pending = {seq: stamp for seq, stamp in pending.items() if now-stamp < .25}
+                pending[sequence] = now
+                channel.sendto(f'POLL {sequence}'.encode(), client)
+                next_poll = now + .05
+            readable, _, _ = select.select([0, channel], [], [], .005)
+            if 0 in readable:
+                # The SSH session owns the receiver lifetime.
+                if not os.read(0, 256):
+                    return 0
+            if channel not in readable:
+                continue
+            packet, address = channel.recvfrom(1024)
+            fields = packet.decode('ascii', errors='replace').split()
+            if not fields or not secrets.compare_digest(fields[0], secret):
+                continue
+            if client is None and fields == [secret, 'HELLO']:
+                client = address
+                continue
+            if address != client or len(fields) != 6 or fields[2] not in ('0', '1'):
+                continue
+            try:
+                seq = int(fields[1])
+                values = tuple(map(float, fields[3:]))
+            except ValueError:
+                continue
+            stamp = pending.pop(seq, None)
+            if (stamp is None or time.monotonic()-stamp >= .25 or
+                    not all(math.isfinite(v) and abs(v) <= 1 for v in values)):
+                continue
+            pending = {s: t for s, t in pending.items() if s > seq}
+            bridge.on_cmd(manual_request(values, bridge.twist_mode) if fields[2] == '1' else Twist())
+    return 1
 
 
 class FollowGate:
@@ -112,9 +173,9 @@ class FollowGate:
             wz = self.command.angular.z
             if math.isfinite(vx) and math.isfinite(wz) and not (vx > 0 and self.ahead_blocked):
                 # Bench-calibrated PWM conversion, bounded for the first floor trial.
-                result.linear.x = min(max(vx, 0.0), 0.10) * 3.54
+                result.linear.x = min(max(vx, 0.0), 0.10) * (1.0 if self.bridge.twist_mode else 3.54)
                 limited_yaw = max(-FOLLOW_MAX_YAW_RATE, min(wz, FOLLOW_MAX_YAW_RATE))
-                result.angular.z = MANUAL_ROTATION_SIGN * limited_yaw * 4.29
+                result.angular.z = MANUAL_ROTATION_SIGN * limited_yaw * (1.0 if self.bridge.twist_mode else 4.29)
         return result
 
 
@@ -124,8 +185,11 @@ def main():
     mode.add_argument('--drive', action='store_true')
     mode.add_argument('--follow', action='store_true')
     mode.add_argument('--detour', action='store_true')
+    parser.add_argument('--udp', action='store_true')
     args = parser.parse_args()
     follow_mode = args.follow or args.detour
+    if args.udp and follow_mode:
+        parser.error('--udp chỉ dùng cho lái tay hoặc kiểm tra khóa động cơ')
     rclpy.init(args=[
         '--ros-args', '-p', f'enable_motion:={str(args.drive or follow_mode).lower()}',
         '-p', 'port:=/dev/ttyUSB0', '-p', 'wheel_radius:=0.047',
@@ -140,21 +204,19 @@ def main():
         bridge.destroy_subscription(bridge.sub)
         follow = FollowGate(bridge, args.detour) if follow_mode else None
         print('ESP32: bắt tay thành công.', flush=True)
+        if args.udp:
+            return datagram_gamepad(bridge)
         for token in range(1, 2**63):
             if not rclpy.ok() or bridge.fault:
                 return 1
             started = time.monotonic()
             print(f'POLL {token}', flush=True)
-            reply_timeout = 2.0 if token == 1 else 0.25
             reply = bytearray()
             while b'\n' not in reply:
                 rclpy.spin_once(bridge, timeout_sec=0)
                 if not rclpy.ok() or bridge.fault:
                     return 1
-                remaining = started + reply_timeout - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError(f'Hết thời gian chờ tay cầm (gói {token})')
-                if select.select([0], [], [], min(remaining, 0.015))[0]:
+                if select.select([0], [], [], 0.015)[0]:
                     chunk = os.read(0, 256)
                     if not chunk:
                         return 0
@@ -167,13 +229,14 @@ def main():
             values = tuple(map(float, fields[2:]))
             if not all(math.isfinite(v) and abs(v) <= 1 for v in values):
                 raise RuntimeError('Giá trị cần analog không hợp lệ')
+            # Late replies cannot renew the motion watchdog. Continue polling
+            # after consuming them so a short Wi-Fi delay can recover.
+            fresh_reply = time.monotonic() - started < 0.25
             msg = Twist()
             if follow is not None:
-                msg = follow.motor_request(fields[1] == '1')
-            elif fields[1] == '1':
-                msg.linear.x = values[0] * FORWARD_REQUEST
-                msg.linear.y = values[1] * MANUAL_LATERAL_SIGN * LATERAL_REQUEST
-                msg.angular.z = values[2] * MANUAL_ROTATION_SIGN * ROTATION_REQUEST
+                msg = follow.motor_request(fields[1] == '1' and fresh_reply)
+            elif fields[1] == '1' and fresh_reply:
+                msg = manual_request(values, bridge.twist_mode)
             bridge.on_cmd(msg)
             while rclpy.ok() and not bridge.fault and time.monotonic() < started + 0.05:
                 rclpy.spin_once(bridge, timeout_sec=0.01)
