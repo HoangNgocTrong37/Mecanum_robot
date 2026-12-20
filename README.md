@@ -93,7 +93,77 @@ Giao diện mặc định ở chế độ **chọn danh sách điểm theo thứ
   ```
 
 ---
-## PHẦN C — Tài liệu chi tiết kèm theo trong nhánh
+## PHẦN C — Cài đặt & kết nối trên Windows 11 chạy Ubuntu WSL2 (PowerShell)
+
+Dùng phần này nếu máy tính là **Windows 11 chạy máy ảo Ubuntu qua WSL2** (không cài Ubuntu gốc).
+
+> **Lưu ý trên WSL2:**
+> - **Không** chạy `configure_hotspot.py` hay `robot_network.sh` trong WSL2 vì Windows là bên phát Mobile Hotspot.
+> - Hỗ trợ tốt **SSH, RViz2 (WSLg), chọn 1 hoặc nhiều điểm và chạy tuyến tự hành (UDP 20 Hz)**.
+> - Tay cầm USB/Bluetooth (`/dev/input/js0`) mặc định không tự truyền vào WSL2; nếu cần lái tay bằng tay cầm nên dùng Ubuntu gốc (hoặc gắn USB qua `usbipd-win`).
+
+### Bước C1 — Bật Mobile Hotspot trên Windows 11
+1. Mở **Settings → Network & internet → Mobile hotspot → Edit**:
+   - **Network name:** `Mecanum-Robot`
+   - **Password:** điền đúng mật khẩu Wi-Fi của xe *(lấy từ file `network.json` người bàn giao cấp riêng)*
+   - **Network band:** chọn **`2.4 GHz`**
+2. Bật công tắc **Mobile hotspot** lên.
+
+### Bước C2 — Gán thêm IP `192.168.50.1/24` cho Hotspot bằng PowerShell (Admin)
+Mặc định Windows Mobile Hotspot chỉ dùng dải `192.168.137.1/24`, cần gán thêm `192.168.50.1/24` để cùng mạng với Jetson (`192.168.50.2/24`).
+
+Mở **PowerShell (Run as Administrator)** trên Windows và copy-paste chạy khối lệnh tự động sau *(không cần tự tìm hay điền số `InterfaceIndex`, tự tránh lỗi `already exists`)*:
+
+```powershell
+$idx = (Get-NetIPAddress -IPAddress 192.168.137.1).InterfaceIndex
+if (-not (Get-NetIPAddress -InterfaceIndex $idx -IPAddress 192.168.50.1 -ErrorAction SilentlyContinue)) {
+    New-NetIPAddress -InterfaceIndex $idx -IPAddress 192.168.50.1 -PrefixLength 24
+}
+Get-NetIPAddress -IPAddress 192.168.50.1 | Select-Object InterfaceAlias, InterfaceIndex, IPAddress
+```
+
+- Nếu muốn kiểm tra thủ công số `InterfaceIndex` của card Hotspot:
+  ```powershell
+  Get-NetIPAddress -IPAddress 192.168.137.1 | Select-Object InterfaceAlias, InterfaceIndex
+  ```
+- Nếu báo lỗi `Instance MSFT_NetIPAddress already exists` nhưng `192.168.50.1` đang nằm nhầm ở card khác với `$idx`, chạy lệnh xóa rồi gán lại:
+  ```powershell
+  $idx = (Get-NetIPAddress -IPAddress 192.168.137.1).InterfaceIndex
+  Remove-NetIPAddress -IPAddress 192.168.50.1 -Confirm:$false
+  New-NetIPAddress -InterfaceIndex $idx -IPAddress 192.168.50.1 -PrefixLength 24
+  ```
+
+### Bước C3 — Bật chế độ mạng `mirrored` cho WSL2 (chỉ làm 1 lần duy nhất)
+Chế độ `mirrored` cho phép Ubuntu WSL2 dùng chung trực tiếp mạng `192.168.50.1` với Windows để Jetson gửi ngược được gói **UDP** khi bấm **`Bắt đầu chạy tuyến`** trên RViz.
+
+Chạy 2 dòng sau trong **PowerShell** trên Windows:
+
+```powershell
+Set-Content -Path "$env:USERPROFILE\.wslconfig" -Value "[wsl2]`r`nnetworkingMode=mirrored" -Encoding ASCII
+wsl --shutdown
+```
+
+*(Sau đó mở lại cửa sổ **Ubuntu (WSL)**. Nếu Windows Defender Firewall hỏi quyền mạng, bấm **Allow access**.)*
+
+### Bước C4 — Cài đặt & mở RViz trong Ubuntu (WSL2)
+1. **Khi máy đang có Internet:** tải mã nguồn theo **Bước A1** và cài ROS 2 + RViz2 + plugin theo **Bước A2** (`bash ~/Mecanum_robot/laptop/install_laptop.sh --deps-only`).
+2. **Bật nguồn xe** (chờ ~40 giây Jetson tự nối vào Hotspot `Mecanum-Robot` ở `192.168.50.2`) và kiểm tra từ PowerShell hoặc Ubuntu WSL2:
+   ```bash
+   ping -c 3 192.168.50.2
+   ```
+3. **Ghép khóa SSH 1 lần duy nhất** trong Ubuntu WSL2 *(nhập mật khẩu tài khoản `trong` trên Jetson 1 lần; gõ `yes` nếu hỏi host key)*:
+   ```bash
+   bash ~/Mecanum_robot/laptop/install_laptop.sh --pair
+   ```
+4. **Mở RViz kèm bảng Điều khiển robot** trong Ubuntu WSL2:
+   ```bash
+   bash ~/Mecanum_robot/laptop/view_map.sh --mapping-panel
+   ```
+
+> **Lưu ý khi dùng lại lần sau trên Windows:** Mỗi khi tắt/bật lại Mobile Hotspot hoặc khởi động lại Windows, Windows sẽ đặt lại IP hotspot về `192.168.137.1` — chỉ cần mở **PowerShell (Admin)** chạy lại khối lệnh ở **Bước C2** trước khi mở RViz trong Ubuntu WSL2.
+
+---
+## PHẦN D — Tài liệu chi tiết kèm theo trong nhánh
 - Hướng dẫn cài máy Linux mới chi tiết: [`docs/LAPTOP_LINUX_VI.md`](docs/LAPTOP_LINUX_VI.md)
 - Hướng dẫn vận hành RViz & xử lý sự cố: [`docs/OPERATE_VI.md`](docs/OPERATE_VI.md)
 - Tài liệu mạng riêng laptop–Jetson: [`docs/delivery/NETWORK_VI.md`](docs/delivery/NETWORK_VI.md)
