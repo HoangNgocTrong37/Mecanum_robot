@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-esp32_path="${ESP32_DEVICE:-/dev/serial/by-path/platform-70090000.xusb-usb-0:3.2:1.0-port0}"
+esp32_path="${ESP32_DEVICE:-/dev/robot_esp32}"
 device="$(readlink -e -- "$esp32_path")"
 [[ -c "$device" ]]
 terminal=(-i)

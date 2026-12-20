@@ -10,7 +10,7 @@ case "${1:-}" in
     *) echo 'Usage: run_selected_follow.sh [--detour]' >&2; exit 2 ;;
 esac
 connection=(ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=6
-    "${JETSON_SSH_HOST:-trong@192.168.1.112}")
+    "${JETSON_SSH_HOST:-mecanum-jetson}")
 run_trial() {
     exec "${connection[@]}" "docker exec -e FASTRTPS_DEFAULT_PROFILES_FILE=/results/fastdds_udp.xml lidar-ros bash -c 'source /opt/ros/humble/setup.bash && exec python3 /results/$program ${1:-}'"
 }

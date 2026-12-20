@@ -1,132 +1,101 @@
-# Xe mecanum điều khiển bằng Jetson Nano và ESP32
+# Mecanum Robot — Bộ cài & Hướng dẫn sử dụng cho laptop mới (`delivery/customer-setup`)
 
-Xe dùng Jetson Nano 2 GB, ESP32 nối USB, hai driver TB6612FNG và RPLIDAR A1. Jetson chạy ROS 2 Humble trong Docker. Laptop chạy RViz trên ROS 2 Jazzy và gửi thao tác tay cầm qua SSH.
+Nhánh này chứa **bộ mã nguồn bản hoàn chỉnh V3** (ESP32 `FW_V3_HIGHCAP_PWM180`, Jetson Nav2 + chỉnh đích đa hướng mecanum `(vx, vy, wz)` + khóa vật cản 4 hướng + heartbeat UDP 20 Hz, và giao diện RViz **Điều khiển robot** tinh gọn) cùng gói tải sẵn `release/mecanum-robot.tar.gz` để cài trên **máy laptop Ubuntu mới chưa có ROS 2 hay RViz**.
 
-## Đọc mã nguồn
+> **Lưu ý bảo mật (kho GitHub công khai):** Mật khẩu Wi-Fi riêng của xe (`Mecanum-Robot`) và khóa SSH riêng **không** nằm trên kho công khai. Khi bàn giao, nhận kèm file `network.json` *(chứa đúng mật khẩu Wi-Fi của xe)* hoặc dùng bản `mecanum-robot.tar.gz` offline do người bàn giao cấp trực tiếp. Xem file mẫu tại [`laptop/robot_network_credentials.example.json`](laptop/robot_network_credentials.example.json).
 
-| Nơi chạy | Mã nguồn |
-|---|---|
-| ESP32 | [esp32/esp32_mecanum_serial/](esp32/esp32_mecanum_serial/) (firmware V2 PWM) và [esp32/esp32_mecanum_v3/](esp32/esp32_mecanum_v3/) (**firmware V3 `MECANUM_TWIST_V3`** có vòng kín PI MPU6500/6050 + đo dòng/chốt quá dòng INA219 + GPIO5 FR PWM). |
-| Jetson Nano | [jetson/motor/](jetson/motor/) chứa cầu nối V2/V3 (`mecanum_bridge.py`, `control_core.py`, `gamepad_receiver.py`, `keyboard_drive.py`). [jetson/navigation/](jetson/navigation/) chứa Docker, LiDAR, RF2O, SLAM, Nav2 và [jetson/navigation/nav2_exp/](jetson/navigation/nav2_exp/) (stack thực nghiệm Nav2 TN1–TN5 kèm cầu nối an toàn `/scan` + `TF`). |
-| Laptop | [laptop/](laptop/) chứa trình đọc tay cầm, cấu hình RViz và các lệnh gửi yêu cầu qua SSH. |
-| Thực nghiệm & Phân tích | [experiments/](experiments/) chứa toàn bộ mã chạy thí nghiệm, script phân tích, báo cáo, dump tham số và hình vẽ cho **ESP32 V3 (TN3–TN5)**, **M01/M02 (SLAM & AMCL)** và **Nav2 (TN1–TN5)**. |
+---
+## PHẦN A — Cài đặt lần đầu trên laptop Ubuntu mới (chưa có ROS 2 / RViz)
 
-[Sơ đồ đấu dây và giao thức USB](jetson/motor/README_VI.md)
+- **Hệ điều hành hỗ trợ:** **Ubuntu 24.04** *(tự cài ROS 2 Jazzy)* hoặc **Ubuntu 22.04** *(tự cài ROS 2 Humble)*.
+- **Hoạt động tốt trên laptop chỉ có 1 card Wi-Fi duy nhất** *(cài ROS 2 khi có Wi-Fi Internet trước, sau đó mới chuyển card Wi-Fi sang phát hotspot cho xe)*.
 
-RPLIDAR phát `/scan`. RF2O so khớp các lượt quét và phát `/odom_lidar` cùng TF `odom → base_link`. AMCL định vị xe trên bản đồ và phát TF `map → odom`. Nav2 dùng dữ liệu đó để bám tuyến. Bridge quy đổi lệnh thân xe thành PWM. Tốc độ từng bánh vẫn là vòng hở vì xe không có encoder.
+### Bước A1 — Tải bộ cài về laptop mới (chọn 1 trong 2 cách)
 
-Mã RF2O dựa trên [MAPIRlab/rf2o_laser_odometry](https://github.com/MAPIRlab/rf2o_laser_odometry/tree/b38c68e46387b98845ecbfeb6660292f967a00d3), có chỉnh sửa để xuất vận tốc dọc, ngang và xoay trong hệ tọa độ thân xe. [Giấy phép RF2O](jetson/navigation/rf2o_laser_odometry/LICENSE)
+- **Cách 1 — Tải nhanh bằng Git (khi máy đang có Internet):**
+  ```bash
+  sudo apt update && sudo apt install -y git
+  git clone -b delivery/customer-setup --single-branch https://github.com/HoangNgocTrong37/Mecanum_robot.git ~/Mecanum_robot
+  cd ~/Mecanum_robot
+  ```
+- **Cách 2 — Tải file nén [`release/mecanum-robot.tar.gz`](release/mecanum-robot.tar.gz)** (hoặc dùng bản `mecanum-robot.tar.gz` có sẵn mật khẩu Wi-Fi do người bàn giao đưa trực tiếp qua USB) vào `~/Downloads/`:
+  ```bash
+  cd ~
+  tar -xzf ~/Downloads/mecanum-robot.tar.gz
+  cd ~/Mecanum_robot
+  ```
 
-## Tái tạo trên xe khác
-
-### 1. ESP32 và cơ khí
-
-Nạp [firmware ESP32](esp32/esp32_mecanum_serial/esp32_mecanum_serial.ino) bằng Arduino IDE với board **ESP32 Dev Module**, core ESP32 3.x. Đấu dây theo bảng GPIO trong hướng dẫn phần động cơ.
-
-Đo lại bán kính bánh và nửa khoảng cách giữa các trục bánh. Xe gốc dùng `wheel_radius=0.047`, `lx=0.092`, `ly=0.1375` (m) và `pwm_per_rad_s=9.55` làm giá trị khởi đầu. Cập nhật chúng trong `keyboard_drive.py` và `gamepad_receiver.py`. Kiểm tra chiều lăn cùng dấu điều khiển khi kê bánh. Sửa vị trí và góc lắp LiDAR trong `rf2o_bringup.launch.py` và phần kiểm tra vật cản của `gamepad_receiver.py`. Cập nhật bán kính bao trong YAML lập đường và footprint trong YAML điều khiển. Xe gốc dài 0,28 m, rộng 0,32 m, với LiDAR tiến 0,06 m, cao 0,165 m và yaw 180°.
-
-### 2. Jetson
-
-Trong thư mục repo trên Jetson, chép mã từ `jetson/` vào hai thư mục triển khai `~/mecanum_ros2_usb` và `~/lidar_test`, rồi build image. Tài khoản trên Jetson cần chạy được Docker.
-
+### Bước A2 — Cài trọn bộ ROS 2, RViz2 và bảng Điều khiển robot (khi đang có Wi-Fi Internet)
 ```bash
-mkdir -p ~/mecanum_ros2_usb ~/lidar_test/rf2o_ws/src
-cp -r jetson/motor/. ~/mecanum_ros2_usb/
-cp jetson/navigation/*.launch.py jetson/navigation/*.yaml jetson/navigation/run_{rf2o,slam,localization,nav2_plan}.sh jetson/navigation/follow_selected.py jetson/navigation/replan_to_pose.xml jetson/navigation/route_{supervisor,execution,geometry}.py ~/lidar_test/
-cp jetson/motor/fastdds_udp.xml ~/lidar_test/
-cp -r jetson/navigation/rf2o_laser_odometry ~/lidar_test/rf2o_ws/src/
-
-docker build --build-arg ROBOT_UID="$(id -u)" --build-arg ROBOT_GID="$(id -g)" \
-  -t jetson-ros2:humble jetson/navigation
+cd ~/Mecanum_robot
+bash laptop/install_laptop.sh --deps-only
 ```
+- Nhập mật khẩu `sudo` của laptop khi được hỏi *(không gõ `sudo` trước lệnh)*.
+- Script tự thêm kho ROS 2 chính thức, cài `rviz2`, `colcon`, `python3-dbus`, `joystick`, biên dịch plugin **Điều khiển robot** và tạo sẵn 2 biểu tượng **`Wi-Fi Mecanum`** & **`Mecanum Robot`** ngoài Desktop và trong Menu ứng dụng.
 
-Xác định cổng bằng `ls -l /dev/serial/by-path/`. Gán `LIDAR_DEVICE` theo cổng LiDAR. Cập nhật giá trị mặc định của `ESP32_DEVICE` trong `~/mecanum_ros2_usb/run_gamepad_host.sh` nếu cổng ESP32 khác, để cả lệnh từ SSH dùng đúng cổng.
+### Bước A3 — Cố định Hotspot `Mecanum-Robot` (ưu tiên cao nhất 999)
+- **Nếu tải từ GitHub (chưa có file mật khẩu trong gói):** đặt file `network.json` được bàn giao vào `~/Mecanum_robot/laptop/robot_network_credentials.json` (hoặc tạo từ [`laptop/robot_network_credentials.example.json`](laptop/robot_network_credentials.example.json) rồi điền mật khẩu Wi-Fi xe).
+- Chạy lệnh tạo và bật hotspot *(tự nhận diện card Wi-Fi của máy mới, đặt `autoconnect=yes`, `priority=999`, IP cố định `192.168.50.1/24`)*:
+  ```bash
+  /usr/bin/python3 ~/Mecanum_robot/laptop/configure_hotspot.py --start
+  ```
+  *(Trên máy 1 card Wi-Fi, máy sẽ tạm chuyển từ Wi-Fi Internet sang phát mạng riêng `Mecanum-Robot`.)*
 
-```bash
-export LIDAR_DEVICE=/dev/serial/by-path/THAY_BANG_CONG_LIDAR
-lidar_port=$(readlink -e "$LIDAR_DEVICE")
-docker create --name lidar-ros --network host \
-  --device "$lidar_port:/dev/rplidar" --group-add "$(stat -c %g "$lidar_port")" \
-  -v "$HOME/lidar_test:/results" jetson-ros2:humble
-docker start lidar-ros
-docker exec lidar-ros bash -c '
-  source /opt/ros/humble/setup.bash
-  cd /results/rf2o_ws
-  colcon build --executor sequential
-'
-```
+### Bước A4 — Bật nguồn xe & ghép khóa SSH 1 lần duy nhất
+1. Đảm bảo dây USB **LiDAR** và **ESP32** cắm đúng 2 ổ đã đánh dấu trên Jetson (`/dev/robot_lidar`, `/dev/robot_esp32`).
+2. Bật nguồn **Jetson + công tắc động cơ 12V + LiDAR**, đợi **~40 giây** để Jetson tự nối vào hotspot ở IP **`192.168.50.2`**.
+3. Kiểm tra kết nối và ghép khóa SSH *(nhập mật khẩu tài khoản `trong` trên Jetson 1 lần; gõ `yes` nếu hỏi xác nhận host key)*:
+   ```bash
+   ping -c 3 192.168.50.2
+   bash ~/Mecanum_robot/laptop/install_laptop.sh --pair
+   ```
 
-Mở `bash ~/lidar_test/run_slam.sh` và lái xe theo mục 3 để quét bản đồ. Khi quét xong, lưu bản đồ từ một terminal Jetson khác trong lúc SLAM còn chạy.
+→ **Xong cài đặt ban đầu!** Từ lần sau không cần chạy lại Phần A nữa.
 
-```bash
-docker exec -e FASTRTPS_DEFAULT_PROFILES_FILE=/results/fastdds_udp.xml lidar-ros \
-  bash -c 'source /opt/ros/humble/setup.bash && ros2 run nav2_map_server map_saver_cli -f /results/map'
-```
+---
+## PHẦN B — Quy trình vận hành hằng ngày (từ bật xe đến khi xe tự chạy)
 
-Nếu dùng chế độ định vị bằng SLAM Toolbox, lưu thêm pose graph khi node lập bản đồ còn chạy.
+### Bước B1 — Bật hệ thống & mở RViz
+1. Cắm/ghép **tay cầm** vào laptop bằng USB hoặc Bluetooth *(nếu cần quét bản đồ mới hoặc lái tay)*.
+2. Bật nguồn xe (**Jetson + nguồn động cơ 12V + LiDAR**), đợi **~40 giây** để Jetson tự nối vào `192.168.50.2`.
+3. Nếu hotspot laptop chưa bật: nhấp đúp **`Wi-Fi Mecanum`** ngoài Desktop *(hoặc `bash ~/Mecanum_robot/laptop/robot_network.sh on`)*.
+4. Nhấp đúp **`Mecanum Robot`** ngoài Desktop *(hoặc `bash ~/Mecanum_robot/laptop/robot_rviz.sh`)*.
+   - Kiểm tra dòng trạng thái trên cùng: **`Jetson ✓ | LiDAR ✓ | ESP32 ✓`** (và **`Tay cầm ✓`** khi đã cắm tay cầm).
+   - Hệ thống tự động nạp sẵn bản đồ gần nhất kèm vị trí xe đã lưu.
 
-```bash
-docker exec -e FASTRTPS_DEFAULT_PROFILES_FILE=/results/fastdds_udp.xml lidar-ros \
-  bash -c 'source /opt/ros/humble/setup.bash && ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph "{filename: /results/map}"'
-```
+> **Lưu ý khi bật nguội xe:** Nếu `LiDAR ✓` nhưng chưa hiện trục đỏ/xanh vị trí xe hoặc `Tạo bản đồ mới` báo LiDAR không phản hồi (sụt áp UART lúc Jetson khởi động), rút dây USB LiDAR ra `1–2 giây` rồi cắm lại đúng ổ cũ, sau đó bấm **`Tạo bản đồ mới`** hoặc mở lại **`Mecanum Robot`**.
 
-Dừng SLAM, đặt `yaml_filename` trong `~/lidar_test/nav2_plan.yaml` thành `/results/map.yaml` và chỉnh `initial_pose` theo vị trí đặt xe trên bản đồ. Mở `bash ~/lidar_test/run_nav2_plan.sh` với biến `LIDAR_DEVICE` đã đặt. Để định vị bằng SLAM Toolbox, đặt `map_file_name: /results/map` và `map_start_pose` trong `slam_localization_mecanum.yaml`, rồi chạy `bash ~/lidar_test/run_localization.sh` thay cho `run_nav2_plan.sh`.
+### Bước B2 — Quét & lưu bản đồ mới (khi ở phòng mới hoặc muốn vẽ lại bản đồ)
+1. Đặt xe ở vị trí xuất phát thoáng.
+2. Bấm **`Tạo bản đồ mới`** → đợi ~4–6 giây báo **`Đã có bản đồ mới`**.
+3. Bấm **`Bật tay cầm`** → đợi báo **`Đã kết nối`** → thả **L1** một nhịp khi hai cần ở giữa, sau đó **giữ L1 + gạt cần** lái chậm vòng quanh khu vực cần quét *(thả L1 để dừng ngay)*.
+4. Khi tường và góc phòng đã khớp kín, cho xe đứng yên rồi bấm lần lượt:
+   - **`Tắt tay cầm`**
+   - **`Lưu bản đồ`** → nhập tên → đợi báo **`Đã lưu`** *(tự động lưu luôn vị trí & hướng hiện tại của xe)*
+   - **`Kết thúc phiên quét`** → tự chuyển sang định vị **AMCL + Nav2** với bản đồ vừa lưu.
 
-### 3. Laptop và chạy tuyến
+*(Nếu xe vẫn đang ở đúng vị trí trên bản đồ đã lưu và đã báo **`Có định vị`**, bỏ qua Bước B2 và sang thẳng Bước B3.)*
 
-Clone cả repo trên laptop đã có ROS 2 Jazzy và RViz, rồi chạy các lệnh dưới đây từ thư mục gốc của repo. Relay chạy trong container Jetson qua SSH. Dùng **2D Goal Pose** trong RViz với Fixed Frame là `map`. Nhấn ở đích rồi kéo mũi tên theo hướng đầu xe cần quay tới.
+### Bước B3 — Chọn 1 hoặc nhiều điểm đích và cho xe tự chạy
+Giao diện mặc định ở chế độ **chọn danh sách điểm theo thứ tự** (chọn 1 điểm chạy 1 điểm; chọn nhiều điểm chạy nối tiếp theo thứ tự, tối đa 50 điểm):
 
-```bash
-export JETSON_SSH_HOST=ten_dang_nhap@dia_chi_jetson
-export JETSON_SSH_KEY="$HOME/.ssh/ten_khoa_rieng"
-bash laptop/view_map.sh
-```
+1. Đảm bảo dòng tóm tắt báo **`Có định vị`**.
+2. Bấm **`2D Goal Pose`** trên thanh công cụ trên cùng của RViz → nhấn giữ tại điểm đích *(cách tường/vật cản `>= 30 cm`)*, **kéo mũi tên theo hướng muốn đầu xe quay về khi tới điểm đó**, rồi thả chuột.
+3. Để chạy nhiều điểm, tiếp tục dùng **`2D Goal Pose`** đặt điểm `2`, `3`, `4`… *(có thể sửa bằng **`Xóa điểm cuối`** hoặc **`Xóa tuyến`**)*.
+4. Khi đường xanh xem trước hiện lên và báo **`Đã có đường | Có định vị`**, bấm **`Bắt đầu chạy tuyến`** *(không cần giữ tay cầm/L1)*.
+   - Xe tự bám tuyến, tự tránh vật cản và tự chuyển sang **chỉnh đích đa hướng `(vx, vy, wz)`** trong bán kính `22 cm` quanh mỗi điểm để vào đúng tọa độ và hướng mũi tên.
 
-Để lái tay, ghép tay cầm với laptop và chạy `python3 laptop/gamepad_drive.py --drive`. Để lái bằng bàn phím, chạy `bash ~/mecanum_ros2_usb/run_keyboard.sh` trong SSH. Chỉ dùng một chế độ điều khiển tại một thời điểm.
+### Bước B4 — Dừng khẩn cấp & kết thúc phiên làm việc
+- **Dừng ngay lập tức:** bấm **`Dừng xe`** trên bảng điều khiển.
+- **Kết thúc:** đóng cửa sổ RViz → tắt nguồn xe → nếu muốn trả Wi-Fi laptop về mạng Internet thường:
+  ```bash
+  bash ~/Mecanum_robot/laptop/robot_network.sh off
+  ```
 
-Để bám tuyến đã chọn, mở controller trong một terminal Jetson:
-
-```bash
-docker exec -it -e FASTRTPS_DEFAULT_PROFILES_FILE=/results/fastdds_udp.xml lidar-ros \
-  bash -c 'source /opt/ros/humble/setup.bash && ros2 launch /results/nav2_follow.launch.py'
-```
-
-Sau khi chọn đích trong RViz, đợi terminal mở RViz in **Đã lập và lưu đường** và xem chiều dài tuyến. Trong một terminal khác trên laptop, nạp lại hai biến SSH ở trên rồi chạy:
-
-```bash
-bash laptop/run_selected_follow.sh
-```
-
-Lệnh kiểm tra tuyến trước khi mở cổng ESP32. Xe có thể chạy tuyến do Nav2 lập trong vùng bản đồ khả dụng. Để cần analog ở giữa. Giữ L1 để cho phép chạy tới vị trí và hướng đã chọn, thả L1 để dừng. Trong khi chạy, Nav2 lập lại đường mỗi giây theo costmap và cập nhật đường trên RViz. Nếu lập đường hoặc điều khiển thất bại, Nav2 dừng và thử lại tối đa hai lần. Nếu vật cản chặn hết các lối đi, lượt chạy kết thúc.
-
-Mỗi lượt đã nhận đích lưu CSV trong `~/lidar_test/nav2_trials/` trên Jetson. File ghi tư thế lúc bắt đầu, lúc lượt kết thúc và sau khi đã gửi lệnh dừng 2 giây. Cột `outcome` cho biết lượt tới đích, bị hủy hay Nav2 báo lỗi.
-
-### 4. Quét bản đồ từ RViz
-
-Build bảng **Quét bản đồ** một lần trên laptop có ROS 2 Jazzy, Qt5 và colcon.
-
-```bash
-source /opt/ros/jazzy/setup.bash
-panel_dir="$HOME/.local/share/mecanum_mapping_panel"
-colcon --log-base "$panel_dir/log" build --base-paths laptop/rviz_mapping_panel \
-  --build-base "$panel_dir/build" --install-base "$panel_dir/install"
-bash laptop/view_map.sh --mapping-panel
-```
-
-Kết nối LiDAR và dừng phiên SLAM hoặc Nav2 cũ trước khi bấm **Tạo bản đồ mới**. Nếu Nav2 đang chạy nền, kết thúc lượt bám tuyến rồi chạy `docker restart lidar-ros` trên Jetson để đưa container về trạng thái rảnh. Sau khi có bản đồ, bật tay cầm và giữ L1 để lái. Tắt tay cầm trước khi bấm **Lưu bản đồ**. Mỗi lần lưu tạo `map.yaml` và `map.pgm` trong một thư mục riêng dưới `~/lidar_test/rviz_maps/`. Bấm **Kết thúc phiên quét** trước khi chuyển về Nav2. Sau khi lưu thành công, bản đồ mới được chọn trong `nav2_plan.yaml`. Sau khi lưu, bấm **Kết thúc phiên quét** để dừng SLAM và khởi động Nav2 với bản đồ vừa chọn. Đợi Nav2 sẵn sàng rồi chọn **2D Goal Pose**.
-
-### 5. Thử đi vòng rồi nhập lại tuyến gốc
-
-Chế độ thử dưới đây giữ tuyến RViz làm tham chiếu. Khi gặp vật cản, xe dừng và bộ giám sát tìm mốc nhập lại phía sau đoạn bị chắn. Mỗi lượt chỉ dùng một chế độ bám tuyến.
-
-```bash
-bash laptop/run_selected_follow.sh --detour
-```
-
-Giữ L1 để cho phép chạy. Chế độ này áp dụng giới hạn PWM và vùng dừng gần xe. Có thể xem đường đang chạy trên Jetson ở `/route_supervisor/active_path`. Chạy kiểm tra logic đi vòng trên laptop bằng `PYTHONPATH=jetson/navigation python3 -m unittest discover -s jetson/navigation/tests`.
-
-### 6. Firmware V3, cầu nối an toàn và bộ thí nghiệm TN1–TN5 / M01–M02
-
-- **Firmware V3 vận hành thực tế:** [esp32/esp32_mecanum_v3/esp32_mecanum_v3.ino](esp32/esp32_mecanum_v3/esp32_mecanum_v3.ino) (xem [hướng dẫn biên dịch và tham số V3](esp32/esp32_mecanum_v3/README.md)).
-- **Stack thực nghiệm Nav2 TN1–TN5 + cầu nối an toàn:** [jetson/navigation/nav2_exp/](jetson/navigation/nav2_exp/) (`nav2_exp.launch.py`, `nav2_exp.yaml`, `nav2_safety_bridge.py`, `scan_gate.py`, `nav2_exp_runner.py`, `param_dumps/`).
-- **Toàn bộ mã chạy, script phân tích, báo cáo và đồ thị thực nghiệm:** xem mục lục tại [experiments/README.md](experiments/README.md).
+---
+## PHẦN C — Tài liệu chi tiết kèm theo trong nhánh
+- Hướng dẫn cài máy Linux mới chi tiết: [`docs/LAPTOP_LINUX_VI.md`](docs/LAPTOP_LINUX_VI.md)
+- Hướng dẫn vận hành RViz & xử lý sự cố: [`docs/OPERATE_VI.md`](docs/OPERATE_VI.md)
+- Tài liệu mạng riêng laptop–Jetson: [`docs/delivery/NETWORK_VI.md`](docs/delivery/NETWORK_VI.md)
+- Bảng nghiệm thu & thông số vận hành: [`docs/delivery/ACCEPTANCE_VI.md`](docs/delivery/ACCEPTANCE_VI.md)
+- Gói tải trực tiếp sạch (không chứa mật khẩu Wi-Fi): [`release/mecanum-robot.tar.gz`](release/mecanum-robot.tar.gz) & [`release/mecanum-robot.tar.gz.sha256`](release/mecanum-robot.tar.gz.sha256)

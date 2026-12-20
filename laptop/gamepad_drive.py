@@ -53,8 +53,9 @@ def main():
         command = [
             'ssh', '-i', os.path.expanduser(os.environ.get('JETSON_SSH_KEY', '~/.ssh/jetson_codex_ed25519')),
             '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6',
+            '-o', 'IPQoS=none',
             '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2',
-            os.environ.get('JETSON_SSH_HOST', 'trong@192.168.1.112'),
+            os.environ.get('JETSON_SSH_HOST', 'mecanum-jetson'),
             'bash ~/mecanum_ros2_usb/run_gamepad_host.sh' +
             (' --detour' if args.detour else ' --follow' if args.follow else ' --drive' if args.drive else ''),
         ]
@@ -115,8 +116,12 @@ def main():
                         last = state
                     values = position if enabled else (0.0, 0.0, 0.0)
                     connection.stdin.write(f'{token} {int(enabled)} ' + ' '.join(map(str, values)) + '\n')
+                    connection.stdin.flush()
             except KeyboardInterrupt:
                 pass
+            except (OSError, RuntimeError, ValueError) as error:
+                print(f'Điều khiển đã dừng. {error}', flush=True)
+                return 1
             finally:
                 connection.stdin.close()
             return connection.wait()

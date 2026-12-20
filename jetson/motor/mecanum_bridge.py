@@ -40,6 +40,8 @@ class MecanumBridge(Node):
         self.port = None
         self.fault = False
         self.twist_mode = None
+        self.applied_pwm = (0, 0, 0, 0)
+        self.peak_pwm = 0
         self.last_ack = time.monotonic()
         try:
             # Set CP210x control lines before opening to avoid holding the
@@ -97,6 +99,9 @@ class MecanumBridge(Node):
 
     def acknowledge(self, line):
         t = feedback(line)
+        if t:
+            self.applied_pwm = tuple(t[2:6])
+            self.peak_pwm = max(self.peak_pwm, max(map(abs, self.applied_pwm)))
         if t and t[1] in self.pending and t[6] == 0:
             stamp = self.pending.pop(t[1])
             if time.monotonic()-stamp < 0.5:

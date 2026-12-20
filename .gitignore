@@ -5,3 +5,4 @@ __pycache__/
 /install/
 .pio/
 .gamepad_deps/
+laptop/robot_network_credentials.json

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+python3 "$(dirname -- "${BASH_SOURCE[0]}")/ensure_lidar_container.py"
 docker start lidar-ros >/dev/null
 if docker exec lidar-ros pgrep -f '[r]plidar_node|[r]f2o_laser_odometry_node|[a]sync_slam_toolbox_node' >/dev/null; then
     echo 'Dừng phiên RF2O hoặc SLAM đang chạy bằng Ctrl+C trước khi mở phiên lập bản đồ.' >&2

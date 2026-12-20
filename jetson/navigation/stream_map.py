@@ -11,13 +11,17 @@ from tempfile import NamedTemporaryFile
 
 import rclpy
 from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from std_msgs.msg import Bool
 from nav_msgs.msg import OccupancyGrid, Path
 from nav2_msgs.action import ComputePathToPose
+from nav2_msgs.srv import ClearEntireCostmap
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformListener
 
 
@@ -55,6 +59,9 @@ def preview_costmap(msg):
         send_map(msg, '/global_costmap/costmap')
 
 
+sys.path.insert(0, "/results")
+from route_selection import save_route, validate_waypoints
+
 rclpy.init()
 node = Node('ssh_map_stream')
 planner = ActionClient(node, ComputePathToPose, '/compute_path_to_pose')
@@ -64,7 +71,7 @@ map_sub = node.create_subscription(
     OccupancyGrid, '/map', send_map,
     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
 )
-plan_sub = node.create_subscription(Path, '/plan', send_plan, 10)
+plan_sub = node.create_subscription(Path, '/plan', lambda msg: send_plan(msg) if busy() else None, 10)
 costmap_sub = node.create_subscription(
     OccupancyGrid, '/global_costmap/costmap',
     preview_costmap,
@@ -72,104 +79,171 @@ costmap_sub = node.create_subscription(
 )
 
 
-selected_path = FilePath('/results/selected_follow_path.json')
-request_pending = False
+selected_path = FilePath('/results/selected_route.json')
+selected_path.unlink(missing_ok=True)
+FilePath('/results/selected_follow_path.json').unlink(missing_ok=True)
+revision = None
+active_at = -math.inf
 incoming = bytearray()
 running = True
+initial_pub = node.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
+clear_global_cli = node.create_client(ClearEntireCostmap, '/global_costmap/clear_entirely_global_costmap')
+clear_local_cli = node.create_client(ClearEntireCostmap, '/local_costmap/clear_entirely_local_costmap')
+nomotion_cli = node.create_client(Empty, '/request_nomotion_update')
+clear_costmap_at = None
 
 
-def report_plan_error(message):
+def on_active(message):
+    global active_at
+    active_at = time.monotonic() if message.data else -math.inf
+
+
+def busy():
+    return time.monotonic() - active_at < 1.0
+
+
+active_sub = node.create_subscription(Bool, '/nav2_follow_trial_active', on_active, 1)
+
+
+def status(message, ready=False, token=None):
+    print(json.dumps({'status': message, 'route_ready': ready, 'revision': token}), flush=True)
+
+
+def clear_selection():
+    global revision
+    revision = None
+    selected_path.unlink(missing_ok=True)
+    FilePath('/results/selected_follow_path.json').unlink(missing_ok=True)
     print(json.dumps({'plan': []}), flush=True)
-    print(json.dumps({'status': message}), flush=True)
 
 
-def plan_completed(future, goal_yaw):
-    global request_pending
-    request_pending = False
-    result = future.result()
-    if result.status == GoalStatus.STATUS_SUCCEEDED and result.result.path.poses:
-        points = []
-        for pose in result.result.path.poses:
-            x, y, _ = xyz(pose.pose.position)
-            q = pose.pose.orientation
-            yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
-            points.append([x, y, yaw])
-        points[-1][2] = goal_yaw
-        temporary = None
-        try:
-            with NamedTemporaryFile(mode='w', dir=selected_path.parent, delete=False) as output:
-                temporary = FilePath(output.name)
-                json.dump(points, output)
-            temporary.replace(selected_path)
-        except OSError as error:
-            report_plan_error(f'Không lưu được đường: {error}')
-            return
-        finally:
-            if temporary is not None:
-                with suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-        length = sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:]))
-        distance = f'{length:.2f}'.replace('.', ',')
-        print(json.dumps({'status': f'Đã lập và lưu đường: {distance} m, {len(points)} điểm.'}), flush=True)
-    else:
-        report_plan_error('Nav2 không tìm được đường đến điểm đã chọn.')
+def make_pose(point):
+    pose = PoseStamped()
+    pose.header.frame_id = 'map'
+    pose.header.stamp = node.get_clock().now().to_msg()
+    pose.pose.position.x, pose.pose.position.y = point[:2]
+    pose.pose.orientation.z = math.sin(point[2] / 2)
+    pose.pose.orientation.w = math.cos(point[2] / 2)
+    return pose
 
 
-def goal_received(future, goal_yaw):
-    global request_pending
-    goal = future.result()
-    if goal.accepted:
-        goal.get_result_async().add_done_callback(lambda result: plan_completed(result, goal_yaw))
-    else:
-        request_pending = False
-        report_plan_error('Nav2 từ chối điểm đã chọn.')
-
-
-def request_plan(x, y, yaw=0.0):
-    global request_pending
-    if not all(math.isfinite(value) for value in (x, y, yaw)):
-        report_plan_error('Vị trí hoặc hướng đích không hợp lệ.')
+def request_route(command):
+    global revision
+    if busy():
+        status('Dừng xe trước khi thay đổi tuyến.')
         return
-    if request_pending:
-        print(json.dumps({'status': 'Đang lập đường. Hãy đợi rồi chọn lại.'}), flush=True)
-        return
-    try:
-        selected_path.unlink(missing_ok=True)
-    except OSError as error:
-        report_plan_error(f'Không xóa được đường đã chọn trước đó: {error}')
-        return
+    clear_selection()
+    token = str(command['revision'])
+    points = validate_waypoints(command['route'])
+    revision = token
     if not planner.server_is_ready():
-        report_plan_error('Planner Nav2 chưa sẵn sàng.')
+        status('Planner chưa sẵn sàng. Nạp bản đồ và đặt vị trí xe.', token=token)
         return
-    request = ComputePathToPose.Goal()
-    request.goal.header.frame_id = 'map'
-    request.goal.header.stamp = node.get_clock().now().to_msg()
-    request.goal.pose.position.x = x
-    request.goal.pose.position.y = y
-    request.goal.pose.orientation.z = math.sin(yaw / 2)
-    request.goal.pose.orientation.w = math.cos(yaw / 2)
-    request.planner_id = 'GridBased'
-    request_pending = True
-    planner.send_goal_async(request).add_done_callback(lambda goal: goal_received(goal, yaw))
+    status('Đang lập đường qua {} điểm.'.format(len(points)), token=token)
+
+    def plan_leg(index, accumulated):
+        if revision != token:
+            return
+        request = ComputePathToPose.Goal()
+        request.goal = make_pose(points[index])
+        request.planner_id = 'GridBased'
+        if index:
+            request.use_start = True
+            request.start = make_pose(points[index - 1])
+
+        def completed(future):
+            if revision != token:
+                return
+            response = future.result()
+            if response.status != GoalStatus.STATUS_SUCCEEDED or not response.result.path.poses:
+                status('Không tìm được đường tới điểm {}.'.format(index + 1), token=token)
+                return
+            leg = []
+            for pose in response.result.path.poses:
+                p, q = pose.pose.position, pose.pose.orientation
+                yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+                leg.append([p.x, p.y, yaw])
+            leg[-1][2] = points[index][2]
+            merged = accumulated + leg
+            if index + 1 < len(points):
+                plan_leg(index + 1, merged)
+                return
+            try:
+                save_route(selected_path, token, points, merged)
+                with NamedTemporaryFile(mode='w', dir=selected_path.parent, delete=False) as output:
+                    temporary = FilePath(output.name)
+                    json.dump(merged, output)
+                temporary.replace(FilePath('/results/selected_follow_path.json'))
+            except (OSError, ValueError) as error:
+                status('Không lưu được tuyến: {}'.format(error), token=token)
+                return
+            path = Path()
+            for x, y, yaw in merged:
+                path.poses.append(make_pose([x, y, yaw]))
+            send_plan(path)
+            length = sum(math.hypot(a[0]-b[0], a[1]-b[1]) for a,b in zip(merged, merged[1:]))
+            status('Đã lập tuyến {} điểm, {} m.'.format(len(points),
+                   '{:.2f}'.format(length).replace('.', ',')), True, token)
+
+        def accepted(future):
+            handle = future.result()
+            if revision != token:
+                if handle.accepted:
+                    handle.cancel_goal_async()
+                return
+            if not handle.accepted:
+                status('Nav2 từ chối điểm {}.'.format(index + 1), token=token)
+                return
+            handle.get_result_async().add_done_callback(completed)
+
+        planner.send_goal_async(request).add_done_callback(accepted)
+
+    plan_leg(0, [])
 
 
 def handle_input():
+    global clear_costmap_at
+    if clear_costmap_at is not None and time.monotonic() >= clear_costmap_at:
+        clear_costmap_at = None
+        if nomotion_cli.service_is_ready():
+            nomotion_cli.call_async(Empty.Request())
+        if clear_global_cli.service_is_ready():
+            clear_global_cli.call_async(ClearEntireCostmap.Request())
+        if clear_local_cli.service_is_ready():
+            clear_local_cli.call_async(ClearEntireCostmap.Request())
     if not select.select([sys.stdin], [], [], 0)[0]:
         return True
-    data = os.read(sys.stdin.fileno(), 4096)
+    data = os.read(sys.stdin.fileno(), 16384)
     if not data:
         return False
     incoming.extend(data)
+    if len(incoming) > 65536:
+        raise RuntimeError('Yêu cầu giao diện quá dài.')
     while b'\n' in incoming:
         line, _, rest = incoming.partition(b'\n')
         incoming[:] = rest
         try:
             command = json.loads(line)
-            request_plan(*map(float, command['goal']))
-        except (KeyError, TypeError, ValueError):
-            print(json.dumps({'status': 'Vị trí hoặc hướng đích không hợp lệ.'}), flush=True)
-    if len(incoming) > 4096:
-        incoming.clear()
+            if 'route' in command:
+                request_route(command)
+            elif 'clear' in command and not busy():
+                clear_selection()
+                status('Đã xóa tuyến.')
+            elif 'initial_pose' in command and not busy():
+                point = validate_waypoints([command['initial_pose']])[0]
+                covariance = command['covariance']
+                if len(covariance) != 36 or not all(math.isfinite(v) for v in covariance):
+                    raise ValueError('Độ bất định tư thế không hợp lệ.')
+                clear_selection()
+                msg = PoseWithCovarianceStamped()
+                pose = make_pose(point)
+                msg.header, msg.pose.pose = pose.header, pose.pose
+                msg.pose.covariance = list(map(float, covariance))
+                initial_pub.publish(msg)
+                clear_costmap_at = time.monotonic() + 0.35
+                status('Đã gửi vị trí & hướng tới AMCL; đang làm sạch lớp vật cản cũ.')
+        except (KeyError, TypeError, ValueError) as error:
+            status('Yêu cầu không hợp lệ: {}'.format(error))
     return True
 
 
@@ -178,11 +252,17 @@ def send_pose():
     if not handle_input():
         running = False
         return
-    if buffer.can_transform('map', 'base_link', Time()):
-        pose = buffer.lookup_transform('map', 'base_link', Time()).transform
-        print(json.dumps({'position': xyz(pose.translation), 'rotation': quaternion(pose.rotation)}), flush=True)
-    else:
-        print('{}', flush=True)
+    try:
+        transform = buffer.lookup_transform('map', 'base_link', Time())
+        age = abs(node.get_clock().now().nanoseconds - Time.from_msg(transform.header.stamp).nanoseconds)
+        if age < 700000000:
+            pose = transform.transform
+            print(json.dumps({'position': xyz(pose.translation),
+                              'rotation': quaternion(pose.rotation), 'localized': True}), flush=True)
+        else:
+            print(json.dumps({'localized': False}), flush=True)
+    except Exception:
+        print(json.dumps({'localized': False}), flush=True)
 
 
 timer = node.create_timer(0.2, send_pose)

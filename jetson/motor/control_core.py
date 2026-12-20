@@ -34,7 +34,7 @@ def feedback(line):
     except ValueError:
         return None
     if not (0 <= v[0] <= 0xffffffff and -1 <= v[1] <= 1000000000
-            and all(abs(x) <= 160 for x in v[2:6]) and v[6] in (0, 1)):
+            and all(abs(x) <= 180 for x in v[2:6]) and v[6] in (0, 1)):
         return None
     return v
 
@@ -60,6 +60,6 @@ def sensor_feedback(line):
     except ValueError:
         return None
     if not (0 <= v[0] <= 0xffffffff and 0 <= v[1] <= 7
-            and all(abs(x) <= 160 for x in v[6:10]) and 0 <= v[10] <= 4):
+            and all(abs(x) <= 180 for x in v[6:10]) and 0 <= v[10] <= 4):
         return None
     return v

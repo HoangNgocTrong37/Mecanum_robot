@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -e -o pipefail
 viewer_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source /opt/ros/jazzy/setup.bash
+mkdir -p "$HOME/.cache/mecanum"
+exec 9>"$HOME/.cache/mecanum/rviz.lock"
+if ! flock -n 9; then
+    echo 'Mecanum Robot đang mở hoặc đang cập nhật. Dùng cửa sổ hiện tại hoặc chờ cập nhật xong.' >&2
+    exit 0
+fi
+if [[ -r "$HOME/.config/mecanum/jetson.env" ]]; then
+    source "$HOME/.config/mecanum/jetson.env"
+fi
+source "${MECANUM_ROS_SETUP:-/opt/ros/jazzy/setup.bash}"
 export ROS_DOMAIN_ID=23
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
@@ -18,22 +27,8 @@ case "${1:-}" in
             exit 1
         fi
         source "$overlay/setup.bash"
-        ssh -i "${JETSON_SSH_KEY:-$HOME/.ssh/jetson_codex_ed25519}" \
-            -o BatchMode=yes -o ConnectTimeout=6 "${JETSON_SSH_HOST:-trong@192.168.1.112}" '
-            path=${LIDAR_DEVICE:-/dev/serial/by-path/platform-70090000.xusb-usb-0:2:1.0-port0}
-            device=$(readlink -e -- "$path")
-            if [ ! -c "$device" ]; then
-                echo "Jetson chưa nhận LiDAR USB ở $path." >&2
-                exit 1
-            fi
-            mapped=$(docker inspect -f "{{(index .HostConfig.Devices 0).PathOnHost}}" lidar-ros) || exit 1
-            if [ "$device" != "$mapped" ]; then
-                echo "Cổng LiDAR đã đổi. Cập nhật ánh xạ /dev/rplidar của container lidar-ros." >&2
-                exit 1
-            fi
-            docker start lidar-ros >/dev/null'
         temp_config="$(mktemp --suffix=.rviz)"
-        sed '/^Panels:$/a\  - Class: mecanum_mapping_panel/Mapping\n    Name: Quét bản đồ' \
+        sed '/^Panels:$/a\  - Class: mecanum_mapping_panel/Mapping\n    Name: Điều khiển robot' \
             "$config" > "$temp_config"
         config="$temp_config"
         ;;

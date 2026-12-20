@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+python3 "$(dirname -- "${BASH_SOURCE[0]}")/ensure_lidar_container.py"
 # Run on the Jetson host. Ctrl+C stops LiDAR and odometry; no motor bridge is launched.
 docker start lidar-ros >/dev/null
 if docker exec lidar-ros pgrep -f '[r]f2o_laser_odometry_node' >/dev/null; then
