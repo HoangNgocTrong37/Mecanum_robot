@@ -169,3 +169,4 @@ wsl --shutdown
 - Tài liệu mạng riêng laptop–Jetson: [`docs/delivery/NETWORK_VI.md`](docs/delivery/NETWORK_VI.md)
 - Bảng nghiệm thu & thông số vận hành: [`docs/delivery/ACCEPTANCE_VI.md`](docs/delivery/ACCEPTANCE_VI.md)
 - Gói tải trực tiếp sạch (không chứa mật khẩu Wi-Fi): [`release/mecanum-robot.tar.gz`](release/mecanum-robot.tar.gz) & [`release/mecanum-robot.tar.gz.sha256`](release/mecanum-robot.tar.gz.sha256)
+qomYKGBsopgL6LXsWhZyxiTG
